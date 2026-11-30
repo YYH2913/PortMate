@@ -22,7 +22,7 @@ source builds and release artifacts against the complete release gates maintaine
 
 ### Security
 
-- Use the existing signed update channel for supported packages. / 支持应用内更新的安装包继续使用现有签名更新渠道。
+- Update the desktop SSH Curve25519 dependency to address RUSTSEC-2026-0620. / 更新桌面 SSH 所用的 Curve25519 依赖，修复 RUSTSEC-2026-0620。
 
 ### Migration
 
