@@ -116,6 +116,8 @@ See [CHANGELOG.md](./CHANGELOG.md) for versioned user-visible changes, [PROGRESS
 
 Building the Linux desktop application generally also requires WebKitGTK, GTK3, libssh, Kerberos, udev, and system-tray development packages. The complete Ubuntu dependency list is available in [.github/workflows/native-ci.yml](./.github/workflows/native-ci.yml).
 
+Official Linux x64 packages are built on Ubuntu 22.04 LTS. The AppImage and its portable archive use the host's glibc (2.35 or newer) and a compatible libstdc++. CI checks the finished AppImage for incompatible symbol versions and launches it without external network access.
+
 ### Run the Desktop App
 
 ```bash

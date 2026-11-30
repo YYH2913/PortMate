@@ -31,19 +31,14 @@ const packageWorkspace = createNativePackageCheckWorkspace({
   projectRoot,
   label: "portmate appimage smoke check",
 });
-const packageEnvironment = packageWorkspace.environment;
+// Exercise the AppImage runtime on runners without a FUSE mount.
+const packageEnvironment = { ...packageWorkspace.environment, APPIMAGE_EXTRACT_AND_RUN: "1" };
 const testRoot = join(packageWorkspace.temporaryDirectory, "portmate-appimage-smoke-root");
 mkdirSync(testRoot, { recursive: false, mode: 0o700 });
-const extractRoot = join(testRoot, "package");
-mkdirSync(extractRoot, { recursive: true, mode: 0o700 });
 
 try {
-  run(appImage, ["--appimage-extract"], { cwd: extractRoot, quiet: true, maxBuffer: 64 * 1024 * 1024 });
-  const appRun = join(extractRoot, "squashfs-root", "AppRun");
-  assertExecutable(appRun);
-
-  const first = runNativeSmoke(appRun, "first");
-  const second = runNativeSmoke(appRun, "second");
+  const first = runNativeSmoke("first");
+  const second = runNativeSmoke("second");
   if (first.lifecycle.store.bytes !== second.lifecycle.store.bytes
     || first.lifecycle.store.sha256 !== second.lifecycle.store.sha256) {
     throw new Error("The packaged application changed its Store during a no-op restart");
@@ -55,7 +50,7 @@ try {
   const currentDataDirectory = join(dataRoot, "dev.portmate.desktop");
   const legacyDataDirectory = join(dataRoot, "dev.portmate.app");
   renameSync(currentDataDirectory, legacyDataDirectory);
-  const migration = runNativeSmoke(appRun, "legacy migration");
+  const migration = runNativeSmoke("legacy migration");
   if (migration.lifecycle.store.bytes !== second.lifecycle.store.bytes
     || migration.lifecycle.store.sha256 !== second.lifecycle.store.sha256) {
     throw new Error("The packaged application changed its Store during legacy app-data migration");
@@ -69,7 +64,7 @@ try {
   const endpointPath = join(currentDataDirectory, "portmate-ipc.json");
   if (existsSync(endpointPath)) throw new Error("The packaged application left its IPC endpoint after restart smoke");
   const conflict = await smokePackagedApplicationLegacyConflict({
-    executable: appRun,
+    executable: appImage,
     dataDirectory: currentDataDirectory,
     label: "AppImage packaged application",
     exitAfterMs: 5_000,
@@ -95,12 +90,12 @@ try {
   packageWorkspace.cleanup();
 }
 
-function runNativeSmoke(appRun, label) {
+function runNativeSmoke(label) {
   const result = spawnSync(process.execPath, [join(projectRoot, "test", "tooling", "linux-desktop-smoke-check.mjs")], {
     cwd: projectRoot,
     env: {
       ...packageEnvironment,
-      PORTMATE_NATIVE_SMOKE_BINARY: appRun,
+      PORTMATE_NATIVE_SMOKE_BINARY: appImage,
       PORTMATE_NATIVE_SMOKE_ROOT: testRoot,
     },
     encoding: "utf8",
@@ -148,18 +143,4 @@ function resolveTargetDirectory(root) {
   const configured = process.env.CARGO_TARGET_DIR;
   if (!configured) return join(root, "target");
   return isAbsolute(configured) ? configured : resolve(root, configured);
-}
-
-function run(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    cwd: options.cwd ?? projectRoot,
-    env: packageEnvironment,
-    encoding: "utf8",
-    maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
-  });
-  if (!options.quiet && result.stdout) process.stdout.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
-  if (result.error || result.status !== 0) {
-    throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status ?? 1}`, { cause: result.error });
-  }
 }

@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, delimiter, join, resolve } from "node:path";
+import { basename, dirname, delimiter, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -204,9 +204,13 @@ async function ensureSwift({ version, archives }, environment, targetRoot) {
     throw new Error(`PORTMATE_SWIFT must point to Swift ${version}; found ${probe.stdout.trim() || "unavailable"}`);
   }
 
-  const platform = process.platform === "linux" ? "linux" : process.platform;
-  const architecture = process.arch === "x64" ? "x64" : process.arch;
-  const rid = `${platform}-${architecture}`;
+  let rid = `${process.platform}-${process.arch}`;
+  if (rid === "linux-x64" && existsSync("/etc/os-release")) {
+    const osRelease = readFileSync("/etc/os-release", "utf8");
+    if (/^ID="?ubuntu"?$/m.test(osRelease) && /^VERSION_ID="?22\.04"?$/m.test(osRelease)) {
+      rid = "linux-x64-ubuntu22.04";
+    }
+  }
   const archive = archives[rid];
   if (!archive) {
     throw new Error(`Swift ${version} is required; no self-contained bootstrap archive is pinned for ${rid}`);
@@ -215,7 +219,7 @@ async function ensureSwift({ version, archives }, environment, targetRoot) {
   const toolsRoot = join(targetRoot, "mcp-swift-tools");
   const installRoot = join(toolsRoot, `swift-${version}-${rid}`);
   const executable = join(installRoot, "usr", "bin", "swift");
-  const archivePath = join(targetRoot, `swift-${version}-RELEASE-ubuntu24.04.tar.gz`);
+  const archivePath = join(targetRoot, basename(new URL(archive.url).pathname));
   if (!existsSync(executable)) {
     mkdirSync(toolsRoot, { recursive: true });
     if (!existsSync(archivePath)) {

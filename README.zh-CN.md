@@ -97,6 +97,7 @@ PortMate 本身不内置 AI 助手；随包提供的 `portmate-mcp` bridge 是�
 - SSH/SFTP/SCP、Telnet/TCP、vttest、全屏程序和多个 Tmux 版本均有自动化兼容矩阵。
 - MCP 回归覆盖 TypeScript、Python、Go、Rust、Ruby、Java、Kotlin、C# 和 Swift 官方 SDK。
 - Linux DEB、RPM 和 AppImage 已有本地打包与包内生命周期门禁；Windows 和 macOS 仍需原生 runner 的成功证据。
+- 官方 Linux x64 包在 Ubuntu 22.04 LTS 上构建。AppImage 和便携归档使用宿主系统的 glibc（2.35 或更新）和兼容的 libstdc++。CI 校验最终 AppImage 的符号版本，并在无法访问外部网络的环境中启动验证。
 
 按版本整理的用户可见变化见 [CHANGELOG.md](./CHANGELOG.md)，详细实现进度和未完成边界见 [PROGRESS.md](./PROGRESS.md)，正式发布要求见 [RELEASE.md](./RELEASE.md)。
 

@@ -82,6 +82,8 @@
     "test:linux-desktop-smoke": "node test/tooling/linux-desktop-smoke-check.mjs",
     "pretest:linux-appimage-smoke": "node scripts/ensure-node-version.mjs",
     "test:linux-appimage-smoke": "node test/tooling/linux-appimage-smoke-check.mjs",
+    "pretest:linux-appimage-abi": "node scripts/ensure-node-version.mjs",
+    "test:linux-appimage-abi": "node test/tooling/linux-appimage-abi-check.mjs",
     "pretest:linux-package": "node scripts/ensure-node-version.mjs",
     "test:linux-package": "node test/tooling/linux-package-check.mjs",
     "pretest:windows-package": "node scripts/ensure-node-version.mjs",

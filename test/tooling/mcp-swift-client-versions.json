@@ -2,6 +2,10 @@
   "swift": {
     "version": "6.3.3",
     "archives": {
+      "linux-x64-ubuntu22.04": {
+        "url": "https://download.swift.org/swift-6.3.3-release/ubuntu2204/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE-ubuntu22.04.tar.gz",
+        "sha512": "58f8d18796cf707a7ba46cdb7ae57d56be057d13230d8908245e691c8d742b8b826d4b8cc51273e931a221c84d91c7849214312e116bf0f40600435d8548863a"
+      },
       "linux-x64": {
         "url": "https://download.swift.org/swift-6.3.3-release/ubuntu2404/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE-ubuntu24.04.tar.gz",
         "sha512": "ac176cb2d484c77225498cdc67654ac4bd48aff4f7c3483ca55c80a3b68184881045fe45290962218bb474d31b11111e7e5aabdb6d2496df5001ee1242b207b2"
