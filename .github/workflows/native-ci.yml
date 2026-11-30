@@ -98,6 +98,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          # Linux runner images share runner.os but differ in glibc and system libraries.
+          key: ${{ matrix.os }}
           cache-on-failure: true
           cache-workspace-crates: false
 
