@@ -6,6 +6,9 @@ const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 export const ALLOWED_RUSTSEC_VULNERABILITIES = Object.freeze([
   "RUSTSEC-2023-0071:rsa@0.10.0-rc.18",
+  // Stronghold's dalek 4.x only compiles the affected AVX-512 backend on
+  // nightly. PortMate release builds use the stable toolchain in rust-toolchain.toml.
+  "RUSTSEC-2026-0620:curve25519-dalek@4.1.3",
 ]);
 
 export const REVIEWED_RUSTSEC_WARNINGS = Object.freeze([
@@ -80,7 +83,7 @@ export function runRustDependencyAudit(options = {}) {
 
   const summary = validateRustDependencyAuditReport(report);
   console.log(
-    `Rust dependency audit passed (${summary.vulnerabilityExceptions} mitigated vulnerability exception, `
+    `Rust dependency audit passed (${summary.vulnerabilityExceptions} mitigated vulnerability exceptions, `
       + `${summary.reviewedWarnings} reviewed warnings)`,
   );
   return summary;

@@ -7,12 +7,13 @@ import {
 } from "../tooling/rust-dependency-audit.mjs";
 
 describe("Rust dependency audit policy", () => {
-  it("permits only the RSA advisory covered by the runtime blinding mitigation", () => {
+  it("permits only the findings covered by RSA blinding and the stable Rust build", () => {
     expect(ALLOWED_RUSTSEC_VULNERABILITIES).toEqual([
       "RUSTSEC-2023-0071:rsa@0.10.0-rc.18",
+      "RUSTSEC-2026-0620:curve25519-dalek@4.1.3",
     ]);
     expect(validateRustDependencyAuditReport(reviewedReport())).toEqual({
-      vulnerabilityExceptions: 1,
+      vulnerabilityExceptions: 2,
       reviewedWarnings: 8,
     });
   });
@@ -72,7 +73,7 @@ describe("Rust dependency audit policy", () => {
       stderr: "",
     }));
     expect(runRustDependencyAudit({ spawn, projectRoot: "/repo", environment: {} })).toEqual({
-      vulnerabilityExceptions: 1,
+      vulnerabilityExceptions: 2,
       reviewedWarnings: 8,
     });
     expect(spawn).toHaveBeenCalledWith("cargo", ["audit", "--json"], expect.objectContaining({
@@ -97,8 +98,11 @@ function reviewedReport() {
   return {
     vulnerabilities: {
       found: true,
-      count: 1,
-      list: [vulnerability("RUSTSEC-2023-0071", "rsa", "0.10.0-rc.18")],
+      count: 2,
+      list: [
+        vulnerability("RUSTSEC-2023-0071", "rsa", "0.10.0-rc.18"),
+        vulnerability("RUSTSEC-2026-0620", "curve25519-dalek", "4.1.3"),
+      ],
     },
     warnings,
   };
