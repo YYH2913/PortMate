@@ -13,8 +13,13 @@ PortMate carries two related Windows ABI fixes:
   socket value instead of masking it to 16 bits. This is required for proxy and
   Jump Host connections that pass a pre-connected socket to libssh.
 
-The vendored build also reports the actual bundled libssh version, 0.11.4,
-instead of the stale 0.8.90 value from the upstream Rust build script.
+The vendored C sources were updated from libssh 0.11.4 to the
+[libssh 0.11.5 release archive](https://www.libssh.org/files/0.11/libssh-0.11.5.tar.xz).
+The archive SHA-256 is
+`6898ba9dd836d618b71dc7a4bb786a502c173cef5cafbf20fe5e0567ba4ea30c`.
+The release signature verified with libssh key
+`88A228D89B07C2C77D0C780903D5DF8CFDD3E8E7`.
+The update preserves PortMate's existing patches and reports version 0.11.5.
 
 The build detects whether the selected system library provides the libssh 0.11
 `sftp_hardlink` API. The optional-call wrapper does not link this symbol on older

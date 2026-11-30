@@ -14,9 +14,8 @@ for command in cargo jq ldd nm pkg-config readelf; do
   fi
 done
 
-if ! pkg-config --atleast-version=0.9.7 libssh; then
-  echo "libssh >= 0.9.7 development metadata is unavailable" >&2
-  echo "Debian/Ubuntu test dependencies: sudo apt install libssh-dev libkrb5-dev pkg-config jq binutils" >&2
+if ! pkg-config --atleast-version=0.9.7 libssh && ! pkg-config --exists krb5-gssapi; then
+  echo "Install libssh >= 0.9.7 or the Kerberos development files (libkrb5-dev for vendored libssh)" >&2
   exit 1
 fi
 
@@ -40,24 +39,21 @@ if [[ -z "$binary" || ! -x "$binary" ]]; then
   exit 1
 fi
 
-if ! nm -D "$binary" | awk '$NF ~ /^ssh_userauth_gssapi(@|$)/ { found=1 } END { exit !found }'; then
+gssapi_consumer="$(ldd "$binary" | awk '$1 ~ /^libssh\.so/ && $2 == "=>" { print $3 }')"
+if [[ -z "$gssapi_consumer" ]]; then
+  if ! nm "$binary" | awk '$NF == "ssh_userauth_gssapi" && $(NF-1) ~ /^[Tt]$/ { found=1 } END { exit !found }'; then
+    echo "libssh-rs test executable does not contain vendored ssh_userauth_gssapi" >&2
+    exit 1
+  fi
+  gssapi_consumer="$binary"
+elif ! nm -D "$binary" | awk '$NF ~ /^ssh_userauth_gssapi(@|$)/ { found=1 } END { exit !found }'; then
   echo "libssh-rs test executable does not reference ssh_userauth_gssapi" >&2
   exit 1
 fi
-
-libssh_path="$(
-  ldd "$binary" \
-    | awk '$1 ~ /^libssh\.so/ && $2 == "=>" { print $3; exit }'
-)"
-if [[ -z "$libssh_path" || ! -f "$libssh_path" ]]; then
-  echo "libssh-rs test executable did not resolve a shared libssh" >&2
-  exit 1
-fi
-
-if ! readelf -d "$libssh_path" \
+if ! readelf -d "$gssapi_consumer" \
   | awk '/NEEDED/ && /libgssapi/ { found=1 } END { exit !found }'; then
-  echo "linked libssh does not declare a GSSAPI runtime dependency" >&2
+  echo "libssh lacks a GSSAPI runtime dependency: $gssapi_consumer" >&2
   exit 1
 fi
 
-echo "libssh GSSAPI build check passed: $libssh_path"
+echo "libssh GSSAPI build check passed: $gssapi_consumer"

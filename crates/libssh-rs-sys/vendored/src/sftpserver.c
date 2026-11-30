@@ -109,7 +109,6 @@ sftp_make_client_message(sftp_session sftp, sftp_packet packet)
                 printf("unpack init failed!\n");
                 goto error;
             }
-            version = ntohl(version);
             sftp->client_version = version;
             break;
         case SSH_FXP_CLOSE:
@@ -126,6 +125,13 @@ sftp_make_client_message(sftp_session sftp, sftp_packet packet)
                                    &msg->offset,
                                    &msg->len);
             if (rc != SSH_OK) {
+                goto error;
+            }
+            if (msg->len > MAX_PACKET_LEN - 1024) {
+                ssh_set_error(sftp->session,
+                              SSH_FATAL,
+                              "Too large SSH_FXP_READ length: %" PRIu32,
+                              msg->len);
                 goto error;
             }
             break;
@@ -302,6 +308,18 @@ const char *sftp_client_message_get_filename(sftp_client_message msg)
     return msg->filename;
 }
 
+/**
+ * @brief Set the filename associated with an SFTP client message.
+ *
+ * Replaces the current filename stored in the client message with a copy
+ * of the given @p newname string.
+ *
+ * @param[in] msg     The SFTP client message to modify.
+ * @param[in] newname The new filename to store in the message.
+ *
+ * @warn On failure, the filename in the message is set to `NULL`. Users of
+ *       sftp_client_message_get_filename() need to check the return value!
+ */
 void
 sftp_client_message_set_filename(sftp_client_message msg, const char *newname)
 {
@@ -605,17 +623,32 @@ int sftp_reply_version(sftp_client_message client_msg)
     ssh_buffer reply;
     int rc;
 
+    /* The SSH_FXP_INIT can be received only once -- repeated initialization
+     * is not supported */
+    if (sftp->version > 0) {
+        ssh_set_error(sftp->session,
+                      SSH_FATAL,
+                      "Received duplicate INIT message");
+        return SSH_ERROR;
+    }
+
     SSH_LOG(SSH_LOG_PROTOCOL, "Sending version packet");
 
-    version = sftp->client_version;
+    /* from draft-spaghetti-sshm-filexfer-00 Section 4:
+     * >  The server responds with a SSH_FXP_VERSION packet, supplying the
+     * >  lowest of its own and the client's version number.
+     */
+    version = MIN(sftp->client_version, LIBSFTP_VERSION);
+
     reply = ssh_buffer_new();
     if (reply == NULL) {
         ssh_set_error_oom(session);
         return -1;
     }
 
-    rc = ssh_buffer_pack(reply, "dssssss",
-                         LIBSFTP_VERSION,
+    rc = ssh_buffer_pack(reply,
+                         "dssssss",
+                         version,
                          "posix-rename@openssh.com",
                          "1",
                          "hardlink@openssh.com",
@@ -637,11 +670,7 @@ int sftp_reply_version(sftp_client_message client_msg)
 
     SSH_LOG(SSH_LOG_PROTOCOL, "Server version sent");
 
-    if (version > LIBSFTP_VERSION) {
-        sftp->version = LIBSFTP_VERSION;
-    } else {
-        sftp->version = version;
-    }
+    sftp->version = version;
 
     return SSH_OK;
 }
@@ -879,6 +908,12 @@ process_open(sftp_client_message client_msg)
     int fd = -1;
     int status;
 
+    if (filename == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
+        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
+        return SSH_ERROR;
+    }
+
     SSH_LOG(SSH_LOG_PROTOCOL, "Processing open: filename %s, mode=0%o" PRIu32,
             filename, mode);
 
@@ -908,7 +943,7 @@ process_open(sftp_client_message client_msg)
                 strerror(saved_errno));
         status = unix_errno_to_ssh_stat(saved_errno);
         sftp_reply_status(client_msg, status, "Write error");
-        return SSH_ERROR;
+        return SSH_OK;
     }
 
     h = calloc(1, sizeof (struct sftp_handle));
@@ -967,7 +1002,7 @@ process_read(sftp_client_message client_msg)
         SSH_LOG(SSH_LOG_PROTOCOL,
                 "error seeking file fd: %d at offset: %" PRIu64,
                 fd, client_msg->offset);
-        return SSH_ERROR;
+        return SSH_OK;
     }
 
     buffer = malloc(client_msg->len);
@@ -982,7 +1017,7 @@ process_read(sftp_client_message client_msg)
         sftp_reply_status(client_msg, SSH_FX_FAILURE, NULL);
         SSH_LOG(SSH_LOG_PROTOCOL, "read file error!");
         free(buffer);
-        return SSH_ERROR;
+        return SSH_OK;
     } else if (readn > 0) {
         sftp_reply_data(client_msg, buffer, readn);
     } else {
@@ -1028,13 +1063,13 @@ process_write(sftp_client_message client_msg)
         SSH_LOG(SSH_LOG_PROTOCOL,
                 "error seeking file at offset: %" PRIu64,
                 client_msg->offset);
-        return SSH_ERROR;
+        return SSH_OK;
     }
     written = ssh_writen(fd, msg_data, len);
     if (written != (ssize_t)len) {
         sftp_reply_status(client_msg, SSH_FX_FAILURE, "Write error");
         SSH_LOG(SSH_LOG_PROTOCOL, "file write error!");
-        return SSH_ERROR;
+        return SSH_OK;
     }
 
     sftp_reply_status(client_msg, SSH_FX_OK, NULL);
@@ -1081,7 +1116,7 @@ process_close(sftp_client_message client_msg)
         sftp_reply_status(client_msg, SSH_FX_BAD_MESSAGE, "Invalid handle");
     }
 
-    return SSH_OK;
+    return ret;
 }
 
 static int
@@ -1092,12 +1127,18 @@ process_opendir(sftp_client_message client_msg)
     ssh_string handle_s = NULL;
     struct sftp_handle *h = NULL;
 
+    if (dir_name == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing dir_name from in message");
+        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
+        return SSH_ERROR;
+    }
+
     SSH_LOG(SSH_LOG_PROTOCOL, "Processing opendir %s", dir_name);
 
     dir = opendir(dir_name);
     if (dir == NULL) {
         sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "No such directory");
-        return SSH_ERROR;
+        return SSH_OK;
     }
 
     h = calloc(1, sizeof (struct sftp_handle));
@@ -1110,6 +1151,15 @@ process_opendir(sftp_client_message client_msg)
     }
     h->dirp = dir;
     h->name = strdup(dir_name);
+    if (h->name == NULL) {
+        free(h);
+        closedir(dir);
+        SSH_LOG(SSH_LOG_PROTOCOL, "failed to duplicate directory name");
+        sftp_reply_status(client_msg,
+                          SSH_FX_FAILURE,
+                          "Failed to allocate new handle");
+        return SSH_ERROR;
+    }
     h->type = SFTP_DIR_HANDLE;
     handle_s = sftp_handle_alloc(client_msg->sftp, h);
 
@@ -1117,6 +1167,7 @@ process_opendir(sftp_client_message client_msg)
         sftp_reply_handle(client_msg, handle_s);
         ssh_string_free(handle_s);
     } else {
+        SAFE_FREE(h->name);
         free(h);
         closedir(dir);
         sftp_reply_status(client_msg, SSH_FX_FAILURE, "No handle available");
@@ -1128,9 +1179,8 @@ process_opendir(sftp_client_message client_msg)
 static int
 readdir_long_name(char *z_file_name, struct stat *z_st, char *z_long_name)
 {
-    char tmpbuf[MAX_LONG_NAME_LEN];
     char time[50];
-    char *ptr = z_long_name;
+    char *ptr = z_long_name, *nl = NULL;
     int mode = z_st->st_mode;
 
     *ptr = '\0';
@@ -1194,16 +1244,19 @@ readdir_long_name(char *z_file_name, struct stat *z_st, char *z_long_name)
     *ptr++ = ' ';
     *ptr = '\0';
 
-    snprintf(tmpbuf, sizeof(tmpbuf), "%3d %d %d %d", (int)z_st->st_nlink,
-             (int)z_st->st_uid, (int)z_st->st_gid, (int)z_st->st_size);
-    strcat(z_long_name, tmpbuf);
-
     ctime_r(&z_st->st_mtime, time);
-    if ((ptr = strchr(time, '\n'))) {
-        *ptr = '\0';
+    if ((nl = strchr(time, '\n'))) {
+        *nl = '\0';
     }
-    snprintf(tmpbuf, sizeof(tmpbuf), " %s %s", time + 4, z_file_name);
-    strcat(z_long_name, tmpbuf);
+    snprintf(ptr,
+             MAX_LONG_NAME_LEN - strlen(z_long_name),
+             "%3d %d %d %d %s %s",
+             (int)z_st->st_nlink,
+             (int)z_st->st_uid,
+             (int)z_st->st_gid,
+             (int)z_st->st_size,
+             time + 4,
+             z_file_name);
 
     return SSH_OK;
 }
@@ -1295,7 +1348,6 @@ process_readdir(sftp_client_message client_msg)
 static int
 process_mkdir(sftp_client_message client_msg)
 {
-    int ret = SSH_OK;
     const char *filename = sftp_client_message_get_filename(client_msg);
     uint32_t msg_flags = client_msg->attr->flags;
     uint32_t permission = client_msg->attr->permissions;
@@ -1304,51 +1356,50 @@ process_mkdir(sftp_client_message client_msg)
     int status = SSH_FX_OK;
     int rv;
 
-    SSH_LOG(SSH_LOG_PROTOCOL, "Processing mkdir %s, mode=0%o" PRIu32,
-            filename, mode);
-
     if (filename == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
         sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
         return SSH_ERROR;
     }
+
+    SSH_LOG(SSH_LOG_PROTOCOL, "Processing mkdir %s, mode=0%o" PRIu32,
+            filename, mode);
 
     rv = mkdir(filename, mode);
     if (rv < 0) {
         int saved_errno = errno;
         SSH_LOG(SSH_LOG_PROTOCOL, "failed to mkdir: %s", strerror(saved_errno));
         status = unix_errno_to_ssh_stat(saved_errno);
-        ret = SSH_ERROR;
     }
 
     sftp_reply_status(client_msg, status, NULL);
 
-    return ret;
+    return SSH_OK;
 }
 
 static int
 process_rmdir(sftp_client_message client_msg)
 {
-    int ret = SSH_OK;
     const char *filename = sftp_client_message_get_filename(client_msg);
     int status = SSH_FX_OK;
     int rv;
 
-    SSH_LOG(SSH_LOG_PROTOCOL, "Processing rmdir %s", filename);
-
     if (filename == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
         sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
         return SSH_ERROR;
     }
 
+    SSH_LOG(SSH_LOG_PROTOCOL, "Processing rmdir %s", filename);
+
     rv = rmdir(filename);
     if (rv < 0) {
         status = unix_errno_to_ssh_stat(errno);
-        ret = SSH_ERROR;
     }
 
     sftp_reply_status(client_msg, status, NULL);
 
-    return ret;
+    return SSH_OK;
 }
 
 static int
@@ -1356,6 +1407,12 @@ process_realpath(sftp_client_message client_msg)
 {
     const char *filename = sftp_client_message_get_filename(client_msg);
     char *path = NULL;
+
+    if (filename == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
+        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
+        return SSH_ERROR;
+    }
 
     SSH_LOG(SSH_LOG_PROTOCOL, "Processing realpath %s", filename);
 
@@ -1381,19 +1438,19 @@ process_realpath(sftp_client_message client_msg)
 static int
 process_lstat(sftp_client_message client_msg)
 {
-    int ret = SSH_OK;
     const char *filename = sftp_client_message_get_filename(client_msg);
     struct sftp_attributes_struct attr;
     struct stat st;
     int status = SSH_FX_OK;
     int rv;
 
-    SSH_LOG(SSH_LOG_PROTOCOL, "Processing lstat %s", filename);
-
     if (filename == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
         sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
         return SSH_ERROR;
     }
+
+    SSH_LOG(SSH_LOG_PROTOCOL, "Processing lstat %s", filename);
 
     rv = lstat(filename, &st);
     if (rv < 0) {
@@ -1401,31 +1458,30 @@ process_lstat(sftp_client_message client_msg)
         SSH_LOG(SSH_LOG_PROTOCOL, "lstat failed: %s", strerror(saved_errno));
         status = unix_errno_to_ssh_stat(saved_errno);
         sftp_reply_status(client_msg, status, NULL);
-        ret = SSH_ERROR;
     } else {
         stat_to_filexfer_attrib(&st, &attr);
         sftp_reply_attr(client_msg, &attr);
     }
 
-    return ret;
+    return SSH_OK;
 }
 
 static int
 process_stat(sftp_client_message client_msg)
 {
-    int ret = SSH_OK;
     const char *filename = sftp_client_message_get_filename(client_msg);
     struct sftp_attributes_struct attr;
     struct stat st;
     int status = SSH_FX_OK;
     int rv;
 
-    SSH_LOG(SSH_LOG_PROTOCOL, "Processing stat %s", filename);
-
     if (filename == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
         sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
         return SSH_ERROR;
     }
+
+    SSH_LOG(SSH_LOG_PROTOCOL, "Processing stat %s", filename);
 
     rv = stat(filename, &st);
     if (rv < 0) {
@@ -1433,30 +1489,29 @@ process_stat(sftp_client_message client_msg)
         SSH_LOG(SSH_LOG_PROTOCOL, "lstat failed: %s", strerror(saved_errno));
         status = unix_errno_to_ssh_stat(saved_errno);
         sftp_reply_status(client_msg, status, NULL);
-        ret = SSH_ERROR;
     } else {
         stat_to_filexfer_attrib(&st, &attr);
         sftp_reply_attr(client_msg, &attr);
     }
 
-    return ret;
+    return SSH_OK;
 }
 
 static int
 process_setstat(sftp_client_message client_msg)
 {
     int rv;
-    int ret = SSH_OK;
     int status = SSH_FX_OK;
     uint32_t msg_flags = client_msg->attr->flags;
     const char *filename = sftp_client_message_get_filename(client_msg);
 
-    SSH_LOG(SSH_LOG_PROTOCOL, "Processing setstat %s", filename);
-
     if (filename == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
         sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
         return SSH_ERROR;
     }
+
+    SSH_LOG(SSH_LOG_PROTOCOL, "Processing setstat %s", filename);
 
     if (msg_flags & SSH_FILEXFER_ATTR_SIZE) {
         rv = truncate(filename, client_msg->attr->size);
@@ -1467,7 +1522,7 @@ process_setstat(sftp_client_message client_msg)
                     strerror(saved_errno));
             status = unix_errno_to_ssh_stat(saved_errno);
             sftp_reply_status(client_msg, status, NULL);
-            return rv;
+            return SSH_OK;
         }
     }
 
@@ -1480,7 +1535,7 @@ process_setstat(sftp_client_message client_msg)
                     strerror(saved_errno));
             status = unix_errno_to_ssh_stat(saved_errno);
             sftp_reply_status(client_msg, status, NULL);
-            return rv;
+            return SSH_OK;
         }
     }
 
@@ -1493,7 +1548,7 @@ process_setstat(sftp_client_message client_msg)
                     strerror(saved_errno));
             status = unix_errno_to_ssh_stat(saved_errno);
             sftp_reply_status(client_msg, status, NULL);
-            return rv;
+            return SSH_OK;
         }
     }
 
@@ -1514,7 +1569,7 @@ process_setstat(sftp_client_message client_msg)
                     strerror(saved_errno));
             status = unix_errno_to_ssh_stat(saved_errno);
             sftp_reply_status(client_msg, status, NULL);
-            return rv;
+            return SSH_OK;
         }
 #else
         struct _utimbuf tf;
@@ -1530,31 +1585,31 @@ process_setstat(sftp_client_message client_msg)
                     strerror(saved_errno));
             status = unix_errno_to_ssh_stat(saved_errno);
             sftp_reply_status(client_msg, status, NULL);
-            return rv;
+            return SSH_OK;
         }
 #endif
     }
 
     sftp_reply_status(client_msg, status, NULL);
-    return ret;
+    return SSH_OK;
 }
 
 static int
 process_readlink(sftp_client_message client_msg)
 {
-    int ret = SSH_OK;
     const char *filename = sftp_client_message_get_filename(client_msg);
     char buf[PATH_MAX];
     int len = -1;
     const char *err_msg = NULL;
     int status = SSH_FX_OK;
 
-    SSH_LOG(SSH_LOG_PROTOCOL, "Processing readlink %s", filename);
-
     if (filename == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
         sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
         return SSH_ERROR;
     }
+
+    SSH_LOG(SSH_LOG_PROTOCOL, "Processing readlink %s", filename);
 
     len = readlink(filename, buf, sizeof(buf) - 1);
     if (len < 0) {
@@ -1563,13 +1618,12 @@ process_readlink(sftp_client_message client_msg)
         status = unix_errno_to_ssh_stat(saved_errno);
         err_msg = ssh_str_error(status);
         sftp_reply_status(client_msg, status, err_msg);
-        ret = SSH_ERROR;
     } else {
         buf[len] = '\0';
         sftp_reply_name(client_msg, buf, NULL);
     }
 
-    return ret;
+    return SSH_OK;
 }
 
 /* Note, that this function is using reversed order of the arguments than the
@@ -1580,19 +1634,19 @@ process_readlink(sftp_client_message client_msg)
 static int
 process_symlink(sftp_client_message client_msg)
 {
-    int ret = SSH_OK;
     const char *destpath = sftp_client_message_get_filename(client_msg);
     const char *srcpath = ssh_string_get_char(client_msg->data);
     int status = SSH_FX_OK;
     int rv;
 
-    SSH_LOG(SSH_LOG_PROTOCOL, "processing symlink: src=%s dest=%s",
-            srcpath, destpath);
-
     if (srcpath == NULL || destpath == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
         sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
         return SSH_ERROR;
     }
+
+    SSH_LOG(SSH_LOG_PROTOCOL, "processing symlink: src=%s dest=%s",
+            srcpath, destpath);
 
     rv = symlink(srcpath, destpath);
     if (rv < 0) {
@@ -1600,21 +1654,25 @@ process_symlink(sftp_client_message client_msg)
         status = unix_errno_to_ssh_stat(saved_errno);
         SSH_LOG(SSH_LOG_PROTOCOL, "symlink failed: %s", strerror(saved_errno));
         sftp_reply_status(client_msg, status, "Write error");
-        ret = SSH_ERROR;
     } else {
         sftp_reply_status(client_msg, SSH_FX_OK, "write success");
     }
 
-    return ret;
+    return SSH_OK;
 }
 
 static int
 process_remove(sftp_client_message client_msg)
 {
-    int ret = SSH_OK;
     const char *filename = sftp_client_message_get_filename(client_msg);
     int rv;
     int status = SSH_FX_OK;
+
+    if (filename == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
+        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
+        return SSH_ERROR;
+    }
 
     SSH_LOG(SSH_LOG_PROTOCOL, "processing remove: %s", filename);
 
@@ -1623,12 +1681,11 @@ process_remove(sftp_client_message client_msg)
         int saved_errno = errno;
         SSH_LOG(SSH_LOG_PROTOCOL, "unlink failed: %s", strerror(saved_errno));
         status = unix_errno_to_ssh_stat(saved_errno);
-        ret = SSH_ERROR;
     }
 
     sftp_reply_status(client_msg, status, NULL);
 
-    return ret;
+    return SSH_OK;
 }
 
 static int
@@ -1651,6 +1708,12 @@ process_extended_statvfs(sftp_client_message client_msg)
     int status;
     int rv;
 
+    if (path == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "missing filename from in message");
+        sftp_reply_status(client_msg, SSH_FX_NO_SUCH_FILE, "File name error");
+        return SSH_ERROR;
+    }
+
     SSH_LOG(SSH_LOG_PROTOCOL, "processing extended statvfs: %s", path);
 
     rv = statvfs(path, &st);
@@ -1659,7 +1722,7 @@ process_extended_statvfs(sftp_client_message client_msg)
         SSH_LOG(SSH_LOG_PROTOCOL, "statvfs failed: %s", strerror(saved_errno));
         status = unix_errno_to_ssh_stat(saved_errno);
         sftp_reply_status(client_msg, status, NULL);
-        return SSH_ERROR;
+        return SSH_OK;
     }
 
     sftp_statvfs = calloc(1, sizeof(struct sftp_statvfs_struct));
@@ -1790,6 +1853,11 @@ sftp_channel_default_subsystem_request(ssh_session session,
     if (strcmp(subsystem, "sftp") == 0) {
         sftp_session *sftp = (sftp_session *)userdata;
 
+        /* The SFTP subsystem was already initialized on this channel */
+        if (*sftp != NULL) {
+            return SSH_ERROR;
+        }
+
         /* initialize sftp session and file handler */
         *sftp = sftp_server_new(session, channel);
         if (*sftp == NULL) {
@@ -1827,8 +1895,8 @@ sftp_channel_default_data_callback(UNUSED_PARAM(ssh_session session),
     int decode_len;
     int rc;
 
-    if (sftpp == NULL) {
-        SSH_LOG(SSH_LOG_WARNING, "NULL userdata passed to callback");
+    if (sftpp == NULL || *sftpp == NULL) {
+        SSH_LOG(SSH_LOG_WARNING, "invalid userdata passed to callback");
         return SSH_ERROR;
     }
     sftp = *sftpp;
@@ -1840,8 +1908,13 @@ sftp_channel_default_data_callback(UNUSED_PARAM(ssh_session session),
     msg = sftp_get_client_message_from_packet(sftp);
     rc = process_client_message(msg);
     sftp_client_message_free(msg);
-    if (rc != SSH_OK)
+    if (rc != SSH_OK) {
         SSH_LOG(SSH_LOG_PROTOCOL, "process sftp failed!");
+        ssh_channel_send_eof(sftp->channel);
+        ssh_channel_close(sftp->channel);
+        // Leave freeing resources on caller
+        return rc;
+    }
 
     return decode_len;
 }

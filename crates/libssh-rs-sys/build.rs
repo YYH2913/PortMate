@@ -46,6 +46,21 @@ fn main() {
     let target = std::env::var("TARGET").unwrap();
 
     let target_family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap();
+    // Ubuntu 22.04 ships libssh 0.9.6, below the binding's API minimum.
+    // The bundled source can still support Kerberos with the Linux system library.
+    let gssapi = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        pkg_config::Config::new()
+            .cargo_metadata(false)
+            .probe("krb5-gssapi")
+            .ok()
+    } else {
+        None
+    };
+    if let Some(library) = &gssapi {
+        cfg.define("WITH_GSSAPI", Some("1"));
+        cfg.includes(&library.include_paths);
+        cfg.file("vendored/src/gssapi.c");
+    }
     if target.contains("windows") {
         cfg.define("GLOBAL_CONF_DIR", Some("\"C:/ProgramData/ssh\""));
     } else {
@@ -149,7 +164,7 @@ fn main() {
         .unwrap()
         .replace("@libssh_VERSION_MAJOR@", "0")
         .replace("@libssh_VERSION_MINOR@", "11")
-        .replace("@libssh_VERSION_PATCH@", "4");
+        .replace("@libssh_VERSION_PATCH@", "5");
 
     std::fs::create_dir_all(include.join("libssh")).unwrap();
     std::fs::write(include.join("libssh/libssh_version.h"), version).unwrap();
@@ -276,6 +291,15 @@ fn main() {
         cfg.file("vendored/src/threads/winlocks.c");
     }
     cfg.compile("libssh");
+
+    if let Some(library) = gssapi {
+        for path in library.link_paths {
+            println!("cargo:rustc-link-search=native={}", path.display());
+        }
+        for name in library.libs {
+            println!("cargo:rustc-link-lib={name}");
+        }
+    }
 
     if target.contains("windows") {
         let openssl_prefix = if compiler.is_like_msvc() { "lib" } else { "" };

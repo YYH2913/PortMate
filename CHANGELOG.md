@@ -19,10 +19,12 @@ source builds and release artifacts against the complete release gates maintaine
 ### Fixed
 
 - Launch the AppImage on Ubuntu 22.04 with glibc 2.35. / 修复 AppImage 在使用 glibc 2.35 的 Ubuntu 22.04 上无法启动的问题。
+- Keep SSH GSSAPI/Kerberos available on Ubuntu 22.04 through the bundled libssh. / 通过内置 libssh 在 Ubuntu 22.04 上保留 SSH GSSAPI/Kerberos 认证。
 
 ### Security
 
 - Update the desktop SSH Curve25519 dependency to address RUSTSEC-2026-0620. / 更新桌面 SSH 所用的 Curve25519 依赖，修复 RUSTSEC-2026-0620。
+- Update the bundled libssh to 0.11.5. / 将内置 libssh 更新至 0.11.5。
 
 ### Migration
 

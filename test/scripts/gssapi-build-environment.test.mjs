@@ -38,6 +38,24 @@ describe("GSSAPI build environment", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("uses vendored libssh with Kerberos when the system libssh is too old", () => {
+    const calls = [];
+    const result = prepareGssapiBuildEnvironment({
+      projectRoot: "/project",
+      env: { PATH: "/bin" },
+      platform: "linux",
+      runCommand: (command, args) => {
+        calls.push([command, ...args]);
+        return { status: command === "pkg-config" && args.includes("krb5-gssapi") ? 0 : 1 };
+      },
+    });
+    expect(result).toEqual({ env: { PATH: "/bin" }, source: "vendored-libssh", sysroot: null });
+    expect(calls).toEqual([
+      ["pkg-config", "--atleast-version", "0.9.7", "libssh"],
+      ["pkg-config", "--exists", "krb5-gssapi"],
+    ]);
+  });
+
   it("configures an explicit sysroot and preserves existing paths", () => {
     const root = fakeSysroot();
     const result = prepareGssapiBuildEnvironment({

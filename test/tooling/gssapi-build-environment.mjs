@@ -28,6 +28,9 @@ export function prepareGssapiBuildEnvironment({
   if (pkgConfigWorks(env, runCommand)) {
     return { env: { ...env }, source: "system", sysroot: null };
   }
+  if (runCommand("pkg-config", ["--exists", "krb5-gssapi"], { env }).status === 0) {
+    return { env: { ...env }, source: "vendored-libssh", sysroot: null };
+  }
 
   const requestedSysroot = defaultSysroot;
 

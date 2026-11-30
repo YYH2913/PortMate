@@ -41,8 +41,10 @@ Source-level attributes also allow the finite set of newer Clippy lints emitted
 by the otherwise unchanged 0.3.8 sources, so workspace `-D warnings` checks can
 keep treating this vendored package as a primary member.
 
-The upstream `libssh-rs-sys` vendored build does not compile GSSAPI support.
-Linux therefore prefers a system libssh and must separately prove that it has
-GSSAPI before selecting this authentication path. Other targets enable the
-vendored libssh and OpenSSL features so the workspace remains self-contained;
-those builds do not claim GSSAPI support.
+Linux prefers a compatible system libssh. When the system libssh is missing or
+too old, the PortMate build compiles the bundled libssh with GSSAPI if
+`pkg-config krb5-gssapi` finds the Kerberos development files. This also enables
+GSSAPI on the Ubuntu 22.04 release runner, which ships libssh 0.9.6.
+The Linux CI verifies the linked implementation and exercises authentication
+against the GSSAPI server matrix. Other targets use the vendored libssh and
+OpenSSL build without GSSAPI.

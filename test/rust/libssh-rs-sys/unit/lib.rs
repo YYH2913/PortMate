@@ -3,7 +3,7 @@
 fn vendored_runtime_reports_its_source_version() {
     let version = unsafe { std::ffi::CStr::from_ptr(super::ssh_version(0)) }.to_string_lossy();
     assert!(
-        version.starts_with("0.11.4/"),
+        version.starts_with("0.11.5/"),
         "unexpected vendored libssh version: {}",
         version
     );
