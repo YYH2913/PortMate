@@ -1,6 +1,6 @@
 [package]
 name = "portmate"
-version = "0.1.17"
+version = "0.1.18"
 description = "MCP-ready serial and SSH co-debugging assistant"
 edition.workspace = true
 license.workspace = true

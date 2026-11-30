@@ -6,6 +6,28 @@ source builds and release artifacts against the complete release gates maintaine
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-11-29
+
+### Added
+
+- Check the finished AppImage's ELF symbol requirements and exercise its startup and lifecycle offline. / 检查最终 AppImage 的 ELF 符号版本，并在断网环境下验证启动与退出。
+
+### Changed
+
+- Build official Linux x64 packages on Ubuntu 22.04 LTS. / 在 Ubuntu 22.04 LTS 上构建官方 Linux x64 包。
+
+### Fixed
+
+- Launch the AppImage on Ubuntu 22.04 with glibc 2.35. / 修复 AppImage 在使用 glibc 2.35 的 Ubuntu 22.04 上无法启动的问题。
+
+### Security
+
+- Use the existing signed update channel for supported packages. / 支持应用内更新的安装包继续使用现有签名更新渠道。
+
+### Migration
+
+- Preserve existing sessions, command history and settings on upgrade. / 升级时保留现有会话、历史命令和设置。
+
 ## [0.1.17] - 2026-11-25
 
 ### Added
