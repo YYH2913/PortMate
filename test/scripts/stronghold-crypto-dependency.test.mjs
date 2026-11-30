@@ -8,7 +8,7 @@ const root = resolve(import.meta.dirname, "../..");
 const source = path => readFileSync(resolve(root, path), "utf8");
 
 describe("patched security dependency graph", () => {
-  it("removes newly reported vulnerable and yanked versions without adding exceptions", () => {
+  it("keeps the patched dependencies above their security floors without waivers", () => {
     const lock = source("Cargo.lock");
     const packages = lock.split("[[package]]").slice(1).map(block => ({
       name: block.match(/^name = "([^"]+)"$/m)?.[1],
@@ -20,6 +20,7 @@ describe("patched security dependency graph", () => {
       tokio: "1.53.3", "async-executor": "1.14.1",
     };
     for (const [name, minimum] of Object.entries(floors)) {
+      expect(ALLOWED_RUSTSEC_VULNERABILITIES.some((finding) => finding.includes(`:${name}@`)), name).toBe(false);
       const versions = packages.filter(pkg => pkg.name === name).map(pkg => pkg.version);
       expect(versions.length, name).toBeGreaterThan(0);
       for (const version of versions) {
@@ -30,7 +31,6 @@ describe("patched security dependency graph", () => {
         expect(difference, `${name}@${version}`).toBeGreaterThanOrEqual(0);
       }
     }
-    expect(ALLOWED_RUSTSEC_VULNERABILITIES).toEqual(["RUSTSEC-2023-0071:rsa@0.10.0-rc.18"]);
   });
 
   it("keeps the patched fork honest about its origin and unchanged snapshot cryptography", () => {

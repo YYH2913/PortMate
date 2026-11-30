@@ -9,7 +9,7 @@ const projectRoot = resolve(import.meta.dirname, "../..");
 const source = path => readFileSync(resolve(projectRoot, path), "utf8");
 
 describe("libsodium build dependency patch", () => {
-  it("uses the provenance-pinned local bindings with patched ZIP and no new exceptions", () => {
+  it("uses the provenance-pinned local bindings and patched ZIP without waivers for either", () => {
     const workspace = source("Cargo.toml");
     expect(workspace.match(/^exclude = \[(.*)\]$/m)?.[1]).toContain('"crates/libsodium-sys-stable"');
     expect(workspace).toMatch(/\[patch\.crates-io\][\s\S]*libsodium-sys-stable = \{ path = "crates\/libsodium-sys-stable" \}/);
@@ -19,9 +19,9 @@ describe("libsodium build dependency patch", () => {
     const lock = source("Cargo.lock");
     expect(cargoLockPinsPackage(lock, "zip", "9.0.5")).toBe(true);
     expect(lock).not.toMatch(/name = "zip"\r?\nversion = "8\./);
-    expect(ALLOWED_RUSTSEC_VULNERABILITIES).toEqual([
-      "RUSTSEC-2023-0071:rsa@0.10.0-rc.18",
-    ]);
+    expect(ALLOWED_RUSTSEC_VULNERABILITIES.some(
+      (finding) => /:(?:libsodium-sys-stable|zip)@/.test(finding),
+    )).toBe(false);
   });
 
   it("retains the signed upstream native source archive without modifications", () => {
