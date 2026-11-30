@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { closeSync, mkdirSync, openSync } from "node:fs";
 
 export function extractLinuxRpm(archive, destination, {
   environment = process.env,
@@ -8,12 +8,20 @@ export function extractLinuxRpm(archive, destination, {
   mkdirSync(destination, { recursive: true });
   // rpm-rs omits the legacy archive-size tag. rpm2cpio 4.18 compares its
   // output size against that absent tag and exits 1 even for a valid payload.
-  // rpm2archive reads the actual RPM file entries without that assumption.
-  const payload = run("rpm2archive", ["-n", archive], {
-    env: environment,
-    encoding: null,
-    maxBuffer: 256 * 1024 * 1024,
-  });
+  // rpm2archive reads the actual RPM entries. Use its stdin/stdout mode:
+  // RPM 4.17 writes a sibling tar file when it receives a filename.
+  const rpmFd = openSync(archive, "r");
+  let payload;
+  try {
+    payload = run("rpm2archive", ["-n", "-"], {
+      env: environment,
+      stdio: [rpmFd, "pipe", "pipe"],
+      encoding: null,
+      maxBuffer: 256 * 1024 * 1024,
+    });
+  } finally {
+    closeSync(rpmFd);
+  }
   assertResult("rpm2archive", payload);
   const unpack = run("tar", ["--extract", "--file", "-", "--no-same-owner", "--same-permissions"], {
     cwd: destination,

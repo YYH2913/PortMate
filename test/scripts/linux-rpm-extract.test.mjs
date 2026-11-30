@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,13 @@ function destination() {
   const root = mkdtempSync(join(tmpdir(), "portmate rpm extract "));
   roots.push(root);
   return join(root, "rpm payload");
+}
+
+function rpmFixture(root) {
+  mkdirSync(root, { recursive: true });
+  const archive = join(root, "fixture file.rpm");
+  writeFileSync(archive, "RPM input");
+  return archive;
 }
 
 describe("Linux RPM extraction", () => {
@@ -37,9 +44,9 @@ describe("Linux RPM extraction", () => {
       import { readFileSync } from "node:fs";
       import { extractLinuxRpm } from ${JSON.stringify(new URL("../tooling/linux-rpm-extract.mjs", import.meta.url).href)};
       process.umask(0o077);
-      extractLinuxRpm("fixture.rpm", process.argv[2], {
+      extractLinuxRpm(process.argv[1], process.argv[2], {
         run: (command, args, options) => command === "rpm2archive"
-          ? { status: 0, stdout: readFileSync(process.argv[1]) }
+          ? { status: 0, stdout: readFileSync(options.stdio[0]) }
           : spawnSync(command, args, options),
       });
     `, archive, extracted], { encoding: "utf8", timeout: 10_000 });
@@ -49,17 +56,20 @@ describe("Linux RPM extraction", () => {
   });
 
   it("uses RPM file entries and passes their binary tar payload unchanged to the extractor", () => {
-    const archive = "/build with spaces/PortMate.rpm";
     const root = destination();
+    const archive = rpmFixture(root);
     const environment = { PATH: "/usr/bin", TMPDIR: "/isolated temporary files" };
     const stdout = Buffer.from([0, 255, 1, 128]);
-    const run = vi.fn().mockReturnValueOnce({ status: 0, stdout }).mockReturnValueOnce({ status: 0 });
+    const run = vi.fn().mockImplementationOnce((_command, _args, options) => {
+      expect(readFileSync(options.stdio[0], "utf8")).toBe("RPM input");
+      return { status: 0, stdout };
+    }).mockReturnValueOnce({ status: 0 });
 
     extractLinuxRpm(archive, root, { environment, run });
 
     expect(run.mock.calls).toEqual([
-      ["rpm2archive", ["-n", archive], {
-        env: environment, encoding: null, maxBuffer: 256 * 1024 * 1024,
+      ["rpm2archive", ["-n", "-"], {
+        env: environment, stdio: [expect.any(Number), "pipe", "pipe"], encoding: null, maxBuffer: 256 * 1024 * 1024,
       }],
       ["tar", ["--extract", "--file", "-", "--no-same-owner", "--same-permissions"], {
         cwd: root, env: environment, input: stdout, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
@@ -73,8 +83,9 @@ describe("Linux RPM extraction", () => {
     { status: 0, signal: "SIGTERM" },
     { status: null, error: new Error("rpm2archive missing") },
   ])("does not extract a failed converter's output: %j", result => {
+    const root = destination();
     const run = vi.fn(() => result);
-    expect(() => extractLinuxRpm("/archive.rpm", destination(), { run })).toThrow();
+    expect(() => extractLinuxRpm(rpmFixture(root), root, { run })).toThrow();
     expect(run).toHaveBeenCalledTimes(1);
   });
 
@@ -83,8 +94,9 @@ describe("Linux RPM extraction", () => {
     { status: null, signal: "SIGTERM" },
     { status: null, error: new Error("tar spawn failed") },
   ])("does not mask extraction failure: %j", result => {
+    const root = destination();
     const run = vi.fn().mockReturnValueOnce({ status: 0, stdout: Buffer.alloc(0) }).mockReturnValueOnce(result);
-    expect(() => extractLinuxRpm("/archive.rpm", destination(), { run })).toThrow();
+    expect(() => extractLinuxRpm(rpmFixture(root), root, { run })).toThrow();
     expect(run).toHaveBeenCalledTimes(2);
   });
 });
