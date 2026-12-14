@@ -6,7 +6,7 @@ source builds and release artifacts against the complete release gates maintaine
 
 ## [Unreleased]
 
-## [0.1.19] - 2026-12-13
+## [0.1.19] - 2026-12-14
 
 ### Added
 
@@ -31,6 +31,7 @@ source builds and release artifacts against the complete release gates maintaine
 - Keep MCP Bridge status in sync and stop its HTTP sidecar promptly when PortMate exits. / 同步 MCP Bridge 运行状态，并在 PortMate 退出时及时关闭 HTTP 子进程。
 - Resolve relative SFTP downloads from the SFTP working directory and report blocked remote path components. / 下载时按 SFTP 工作目录解析相对路径，并指出导致扫描失败的远端路径分量。
 - Improve transfer integrity and retry handling for SFTP, SCP, TFTP, XModem and YModem. / 改进 SFTP、SCP、TFTP、XModem 与 YModem 的完整性检查和重试处理。
+- Fix XModem uploads to nested remote paths on Unix systems. / 修复向 Unix 系统的嵌套目录上传时 XModem 传输失败。
 
 ## [0.1.18] - 2026-11-29
 
