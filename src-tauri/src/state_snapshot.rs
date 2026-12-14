@@ -11,7 +11,7 @@ use std::{
 
 pub(super) use iota_stronghold::SnapshotPath;
 use iota_stronghold::{KeyProvider, Stronghold as IotaStronghold};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -271,19 +271,17 @@ pub(super) fn store_snapshot_version(store_path: &Path) -> Result<StoreSnapshotV
                 store_path.display()
             )
         })?;
-        let store_json = match connection.query_row(
-            "select value from kv where key = ?1",
-            params![STORE_KEY],
-            |row| row.get::<_, String>(0),
-        ) {
-            Ok(store_json) => store_json,
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                return Ok(StoreSnapshotVersion::Missing);
-            }
-            Err(error) => {
-                return Err(format!("无法读取 PortMate SQLite store 快照内容: {error}"));
-            }
-        };
+        let has_store = connection
+            .query_row(
+                "select exists(select 1 from kv where key = ?1)",
+                params![STORE_KEY],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|error| format!("无法检查 PortMate SQLite store 快照: {error}"))?;
+        if !has_store {
+            return Ok(StoreSnapshotVersion::Missing);
+        }
+
         let has_metadata_table = connection
             .query_row(
                 "select exists(select 1 from sqlite_master where type = 'table' and name = 'metadata')",
@@ -292,28 +290,41 @@ pub(super) fn store_snapshot_version(store_path: &Path) -> Result<StoreSnapshotV
             )
             .map_err(|error| format!("无法检查 PortMate SQLite metadata 表: {error}"))?;
         let revision = if has_metadata_table {
-            match connection.query_row(
-                "select value from metadata where key = 'storeRevision'",
-                [],
-                |row| row.get::<_, String>(0),
-            ) {
-                Ok(revision) => Some(revision),
-                Err(rusqlite::Error::QueryReturnedNoRows) => None,
-                Err(error) => {
-                    return Err(format!("无法读取 PortMate SQLite store 版本: {error}"));
-                }
-            }
+            connection
+                .query_row(
+                    "select value from metadata where key = 'storeRevision'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|error| format!("无法读取 PortMate SQLite store 版本: {error}"))?
         } else {
             None
         };
-        let mut digest = Sha256::new();
-        digest.update(b"portmate-store-snapshot-v1\0");
+
         if let Some(revision) = revision {
+            // Current stores advance this indexed token on every canonical
+            // snapshot change. Reading the full JSON payload here made every
+            // checkpoint scale with the accumulated lifetime history.
+            let mut digest = Sha256::new();
+            digest.update(b"portmate-store-snapshot-v2\0");
             digest.update((revision.len() as u64).to_le_bytes());
             digest.update(revision.as_bytes());
-        } else {
-            digest.update(0_u64.to_le_bytes());
+            return Ok(StoreSnapshotVersion::Sha256(digest.finalize().into()));
         }
+
+        // Keep compatibility with older SQLite stores that predate the
+        // revision token. Their JSON value is the only available CAS version.
+        let store_json = connection
+            .query_row(
+                "select value from kv where key = ?1",
+                params![STORE_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|error| format!("无法读取 PortMate SQLite store 快照内容: {error}"))?;
+        let mut digest = Sha256::new();
+        digest.update(b"portmate-store-snapshot-v1\0");
+        digest.update(0_u64.to_le_bytes());
         digest.update((store_json.len() as u64).to_le_bytes());
         digest.update(store_json.as_bytes());
         return Ok(StoreSnapshotVersion::Sha256(digest.finalize().into()));

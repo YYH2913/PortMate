@@ -1,6 +1,7 @@
 use crate::models::{TriggerAction, TriggerMatcher, TriggerSpec};
 use regex::RegexBuilder;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{OnceLock, RwLock};
 
 pub const MAX_TRIGGERS_PER_PROFILE: usize = 64;
 pub const MAX_TRIGGER_ACTIONS: usize = 16;
@@ -9,6 +10,17 @@ pub const MAX_TRIGGER_LABEL_CHARACTERS: usize = 128;
 pub const MAX_TRIGGER_MATCHER_CHARACTERS: usize = 1_024;
 pub const MAX_TRIGGER_ACTION_VALUE_CHARACTERS: usize = 4_096;
 const MAX_TRIGGER_REGEX_BYTES: usize = 1024 * 1024;
+const MAX_CACHED_TRIGGER_REGEXES: usize = 128;
+
+type CachedTriggerRegex = Result<regex::Regex, String>;
+
+#[derive(Default)]
+struct TriggerRegexCache {
+    compiled: HashMap<String, CachedTriggerRegex>,
+    insertion_order: VecDeque<String>,
+}
+
+static TRIGGER_REGEX_CACHE: OnceLock<RwLock<TriggerRegexCache>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerMatch {
@@ -189,10 +201,38 @@ fn validate_text(
 }
 
 fn build_trigger_regex(pattern: &str) -> Result<regex::Regex, String> {
-    RegexBuilder::new(pattern)
+    let cache = TRIGGER_REGEX_CACHE.get_or_init(|| RwLock::new(TriggerRegexCache::default()));
+    if let Some(compiled) = cache
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .compiled
+        .get(pattern)
+    {
+        return compiled.clone();
+    }
+
+    let compiled = RegexBuilder::new(pattern)
         .size_limit(MAX_TRIGGER_REGEX_BYTES)
         .build()
-        .map_err(|error| format!("invalid regex matcher: {error}"))
+        .map_err(|error| format!("invalid regex matcher: {error}"));
+
+    // Trigger matching runs on every inbound terminal event. Compiling the same
+    // expression there repeatedly can stall the event worker, especially when
+    // a profile has several regex rules. Keep a bounded FIFO cache so profiles
+    // cannot grow process memory without limit.
+    let mut cache = cache
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !cache.compiled.contains_key(pattern) {
+        if cache.compiled.len() >= MAX_CACHED_TRIGGER_REGEXES {
+            if let Some(oldest) = cache.insertion_order.pop_front() {
+                cache.compiled.remove(&oldest);
+            }
+        }
+        cache.compiled.insert(pattern.to_string(), compiled.clone());
+        cache.insertion_order.push_back(pattern.to_string());
+    }
+    compiled
 }
 
 fn matcher_hits(matcher: &TriggerMatcher, line: &str) -> bool {

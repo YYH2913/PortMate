@@ -8,7 +8,8 @@ export const MAX_TERMINAL_FONT_FAMILY_CHARACTERS = 256;
 export const TERMINAL_PROFILE_BOUNDS = {
   rows: { min: 1, max: 512, fallback: 32 },
   cols: { min: 1, max: 1024, fallback: 120 },
-  scrollback: { min: 0, max: 10_000_000, fallback: 200_000 },
+  // xterm stores 3 Uint32 values per cell. Keep default and maximum memory bounded.
+  scrollback: { min: 0, max: 100_000, fallback: 20_000 },
   fontSize: { min: 6, max: 72, fallback: 13 },
   backgroundOpacity: { min: 20, max: 100, fallback: 100 },
 } as const;

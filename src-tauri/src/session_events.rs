@@ -22,6 +22,28 @@ pub(super) fn finish_channel_decoder(
     }
 }
 
+pub(super) async fn finish_channel_decoder_async(
+    io: &SessionIo,
+    session_id: &str,
+    runtime_id: &str,
+    stream: EventStream,
+    decoder: &mut StreamDecoder,
+) {
+    let text = decoder.finish();
+    if !text.is_empty() {
+        record_channel_bytes_with_accepted_side_effect_async(
+            io,
+            session_id,
+            Some(runtime_id),
+            stream,
+            ChannelByteViews::same(&[]),
+            text,
+            || {},
+        )
+        .await;
+    }
+}
+
 pub(super) fn append_logging_error(event: &mut SessionEvent, error: impl Into<String>) {
     let error = error.into();
     if error.is_empty() {
@@ -81,41 +103,172 @@ pub(super) fn record_channel_bytes_with_accepted_side_effect(
     text: String,
     accepted_side_effect: impl FnOnce(),
 ) -> bool {
-    let ChannelByteViews { raw_log, terminal } = bytes;
-    let Some(source_runtime_id) = source_runtime_id else {
-        accepted_side_effect();
-        record_accepted_channel_bytes(io, session_id, None, stream, raw_log, terminal, text);
+    #[cfg(test)]
+    if io.synchronous_inbound_logs {
+        let request = match prepare_inbound_log_request(
+            io,
+            session_id,
+            source_runtime_id,
+            stream,
+            bytes,
+            text,
+            accepted_side_effect,
+        ) {
+            Ok(Some(request)) => request,
+            Ok(None) => return false,
+            Err(error) => {
+                eprintln!(
+                    "PortMate: runtime registry unavailable; dropping channel bytes for {session_id}: {error}"
+                );
+                return false;
+            }
+        };
+        persist_inbound_log_request(request);
         return true;
+    }
+
+    let budget_units = match inbound_log_budget_units(bytes.raw_log.len(), text.len()) {
+        Ok(units) => units,
+        Err(error) => {
+            eprintln!("PortMate: inbound event persistence unavailable for {session_id}: {error}");
+            return false;
+        }
     };
-    match with_current_session_runtime_generation(
-        &io.runtimes,
+    let budget_permit = match reserve_inbound_log_budget_blocking(budget_units) {
+        Ok(permit) => permit,
+        Err(error) => {
+            eprintln!("PortMate: inbound event persistence unavailable for {session_id}: {error}");
+            return false;
+        }
+    };
+    let mut request = match prepare_inbound_log_request(
+        io,
         session_id,
         source_runtime_id,
-        || {
-            accepted_side_effect();
-            record_accepted_channel_bytes(
-                io,
-                session_id,
-                Some(source_runtime_id),
-                stream,
-                raw_log,
-                terminal,
-                text,
-            );
-        },
+        stream,
+        bytes,
+        text,
+        accepted_side_effect,
     ) {
-        Ok(Some(())) => true,
-        Ok(None) => false,
+        Ok(Some(request)) => request,
+        Ok(None) => return false,
         Err(error) => {
             eprintln!(
                 "PortMate: runtime registry unavailable; dropping channel bytes for {session_id}: {error}"
             );
-            false
+            return false;
         }
+    };
+    request._budget_permit = Some(budget_permit);
+    if let Err(error) = enqueue_inbound_log_persistence_blocking(request) {
+        eprintln!("PortMate: inbound event persistence unavailable for {session_id}: {error}");
     }
+    true
 }
 
-fn record_accepted_channel_bytes(
+pub(super) async fn record_channel_bytes_with_accepted_side_effect_async(
+    io: &SessionIo,
+    session_id: &str,
+    source_runtime_id: Option<&str>,
+    stream: EventStream,
+    bytes: ChannelByteViews<'_>,
+    text: String,
+    accepted_side_effect: impl FnOnce(),
+) -> bool {
+    #[cfg(test)]
+    if io.synchronous_inbound_logs {
+        let request = match prepare_inbound_log_request(
+            io,
+            session_id,
+            source_runtime_id,
+            stream,
+            bytes,
+            text,
+            accepted_side_effect,
+        ) {
+            Ok(Some(request)) => request,
+            Ok(None) => return false,
+            Err(error) => {
+                eprintln!(
+                    "PortMate: runtime registry unavailable; dropping channel bytes for {session_id}: {error}"
+                );
+                return false;
+            }
+        };
+        persist_inbound_log_request(request);
+        return true;
+    }
+
+    let budget_units = match inbound_log_budget_units(bytes.raw_log.len(), text.len()) {
+        Ok(units) => units,
+        Err(error) => {
+            eprintln!("PortMate: inbound event persistence unavailable for {session_id}: {error}");
+            return false;
+        }
+    };
+    let budget_permit = match reserve_inbound_log_budget_async(budget_units).await {
+        Ok(permit) => permit,
+        Err(error) => {
+            eprintln!("PortMate: inbound event persistence unavailable for {session_id}: {error}");
+            return false;
+        }
+    };
+    let mut request = match prepare_inbound_log_request(
+        io,
+        session_id,
+        source_runtime_id,
+        stream,
+        bytes,
+        text,
+        accepted_side_effect,
+    ) {
+        Ok(Some(request)) => request,
+        Ok(None) => return false,
+        Err(error) => {
+            eprintln!(
+                "PortMate: runtime registry unavailable; dropping channel bytes for {session_id}: {error}"
+            );
+            return false;
+        }
+    };
+    request._budget_permit = Some(budget_permit);
+    if let Err(error) = enqueue_inbound_log_persistence_async(request).await {
+        eprintln!("PortMate: inbound event persistence unavailable for {session_id}: {error}");
+    }
+    true
+}
+
+fn prepare_inbound_log_request(
+    io: &SessionIo,
+    session_id: &str,
+    source_runtime_id: Option<&str>,
+    stream: EventStream,
+    bytes: ChannelByteViews<'_>,
+    text: String,
+    accepted_side_effect: impl FnOnce(),
+) -> Result<Option<InboundLogPersistenceRequest>, String> {
+    let ChannelByteViews { raw_log, terminal } = bytes;
+    let Some(source_runtime_id) = source_runtime_id else {
+        accepted_side_effect();
+        return Ok(Some(prepare_accepted_channel_bytes(
+            io, session_id, None, stream, raw_log, terminal, text,
+        )));
+    };
+    with_current_session_runtime_generation(&io.runtimes, session_id, source_runtime_id, || {
+        accepted_side_effect();
+        prepare_accepted_channel_bytes(
+            io,
+            session_id,
+            Some(source_runtime_id),
+            stream,
+            raw_log,
+            terminal,
+            text,
+        )
+    })
+}
+
+fn prepare_accepted_channel_bytes(
     io: &SessionIo,
     session_id: &str,
     source_runtime_id: Option<&str>,
@@ -123,8 +276,8 @@ fn record_accepted_channel_bytes(
     raw_log_bytes: &[u8],
     terminal_bytes: &[u8],
     text: String,
-) {
-    if text.is_empty() {
+) -> InboundLogPersistenceRequest {
+    let event = if text.is_empty() {
         // Binary/control-only traffic still gets a raw log entry. Publish the
         // same canonical live packet as text output so mixed binary/text
         // chunks share one ordered frontend channel.
@@ -140,42 +293,32 @@ fn record_accepted_channel_bytes(
             annotations: BTreeMap::from([("binaryOnly".to_string(), "true".to_string())]),
         };
         publish_terminal_live_event(io.app_handle.as_ref(), &event, terminal_bytes);
-        if let Err(error) = enqueue_inbound_log_persistence(
-            io.clone(),
-            session_id.to_string(),
-            source_runtime_id.map(str::to_string),
-            None,
-            raw_log_bytes.to_vec(),
-        ) {
-            eprintln!("PortMate: inbound raw log queue unavailable: {error}");
-        }
-        return;
-    }
-    let event_id = Uuid::new_v4().to_string();
-    let event_timestamp = Utc::now();
-    let annotations = active_command_id(io, session_id)
-        .map(|command_id| BTreeMap::from([("commandId".to_string(), command_id)]))
-        .unwrap_or_default();
-    let prepared_event = SessionEvent {
-        id: event_id,
-        session_id: session_id.to_string(),
-        pane_id: format!("{session_id}:main"),
-        ts: event_timestamp,
-        direction: EventDirection::Inbound,
-        stream,
-        bytes_ref: None,
-        text: Some(text.clone()),
-        annotations,
+        None
+    } else {
+        let annotations = active_command_id(io, session_id)
+            .map(|command_id| BTreeMap::from([("commandId".to_string(), command_id)]))
+            .unwrap_or_default();
+        let event = SessionEvent {
+            id: Uuid::new_v4().to_string(),
+            session_id: session_id.to_string(),
+            pane_id: format!("{session_id}:main"),
+            ts: Utc::now(),
+            direction: EventDirection::Inbound,
+            stream,
+            bytes_ref: None,
+            text: Some(text),
+            annotations,
+        };
+        publish_terminal_live_event(io.app_handle.as_ref(), &event, terminal_bytes);
+        Some(event)
     };
-    publish_terminal_live_event(io.app_handle.as_ref(), &prepared_event, terminal_bytes);
-    if let Err(error) = enqueue_inbound_log_persistence(
-        io.clone(),
-        session_id.to_string(),
-        source_runtime_id.map(str::to_string),
-        Some(prepared_event),
-        raw_log_bytes.to_vec(),
-    ) {
-        eprintln!("PortMate: inbound event queue unavailable: {error}");
+    InboundLogPersistenceRequest {
+        io: io.clone(),
+        session_id: session_id.to_string(),
+        source_runtime_id: source_runtime_id.map(str::to_string),
+        event,
+        raw_bytes: raw_log_bytes.to_vec(),
+        _budget_permit: None,
     }
 }
 
@@ -316,6 +459,10 @@ pub(super) struct PendingEventLogs {
 }
 
 const INBOUND_LOG_QUEUE_CAPACITY: usize = 1024;
+const INBOUND_LOG_MAX_IN_FLIGHT_BYTES: usize = 64 * 1024 * 1024;
+const INBOUND_LOG_BUDGET_UNIT_BYTES: usize = 1024;
+const INBOUND_LOG_BUDGET_OVERHEAD_BYTES: usize = 512;
+const INBOUND_LOG_QUEUE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const INBOUND_LOG_BATCH_MAX_REQUESTS: usize = 64;
 const INBOUND_LOG_BATCH_MAX_BYTES: usize = 256 * 1024;
 
@@ -325,10 +472,12 @@ struct InboundLogPersistenceRequest {
     source_runtime_id: Option<String>,
     event: Option<SessionEvent>,
     raw_bytes: Vec<u8>,
+    _budget_permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 struct InboundLogQueueState {
     finished: AtomicBool,
+    pending_senders: AtomicUsize,
     changed: Condvar,
     lock: Mutex<()>,
 }
@@ -337,6 +486,7 @@ impl InboundLogQueueState {
     fn new() -> Self {
         Self {
             finished: AtomicBool::new(false),
+            pending_senders: AtomicUsize::new(0),
             changed: Condvar::new(),
             lock: Mutex::new(()),
         }
@@ -387,68 +537,148 @@ type InboundLogDrains = Mutex<Vec<(PathBuf, Arc<InboundLogQueueState>)>>;
 static INBOUND_LOG_DRAINS: OnceLock<InboundLogDrains> = OnceLock::new();
 static INBOUND_LOG_ACCEPTING: AtomicBool = AtomicBool::new(true);
 
-fn enqueue_inbound_log_persistence(
-    io: SessionIo,
-    session_id: String,
-    source_runtime_id: Option<String>,
-    event: Option<SessionEvent>,
-    raw_bytes: Vec<u8>,
-) -> Result<(), String> {
-    #[cfg(test)]
-    if io.synchronous_inbound_logs {
-        persist_inbound_log_request(InboundLogPersistenceRequest {
-            io,
-            session_id,
-            source_runtime_id,
-            event,
-            raw_bytes,
-        });
-        return Ok(());
+static INBOUND_LOG_BUDGET: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+struct InboundLogQueueAdmission {
+    sender: mpsc::Sender<InboundLogPersistenceRequest>,
+    state: Arc<InboundLogQueueState>,
+}
+
+impl Drop for InboundLogQueueAdmission {
+    fn drop(&mut self) {
+        self.state.pending_senders.fetch_sub(1, Ordering::SeqCst);
     }
-    let key = (io.store_path.clone(), session_id.clone());
-    let result = {
-        let mut queues = INBOUND_LOG_QUEUES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !INBOUND_LOG_ACCEPTING.load(Ordering::SeqCst) {
-            return Err("终端日志 worker 正在关闭".to_string());
-        }
-        let queue = if let Some(queue) = queues.get(&key) {
-            queue.clone()
-        } else {
-            let (sender, receiver) =
-                mpsc::channel::<InboundLogPersistenceRequest>(INBOUND_LOG_QUEUE_CAPACITY);
-            let state = Arc::new(InboundLogQueueState::new());
-            tauri::async_runtime::spawn(run_inbound_log_queue(
-                receiver,
-                Arc::clone(&state),
-                Arc::downgrade(&io.store),
-                io.store_path.clone(),
-            ));
-            let queue = InboundLogQueue { sender, state };
-            queues.insert(key, queue.clone());
-            queue
-        };
-        // Shutdown takes this registry lock before dropping every sender,
-        // so the worker drains every request admitted here before finishing.
+}
+
+fn inbound_log_budget() -> Arc<tokio::sync::Semaphore> {
+    Arc::clone(INBOUND_LOG_BUDGET.get_or_init(|| {
+        Arc::new(tokio::sync::Semaphore::new(
+            INBOUND_LOG_MAX_IN_FLIGHT_BYTES / INBOUND_LOG_BUDGET_UNIT_BYTES,
+        ))
+    }))
+}
+
+fn inbound_log_budget_units(raw_bytes: usize, text_bytes: usize) -> Result<u32, String> {
+    let retained_bytes = raw_bytes
+        .saturating_add(text_bytes)
+        .saturating_add(INBOUND_LOG_BUDGET_OVERHEAD_BYTES);
+    let units = retained_bytes
+        .saturating_sub(1)
+        .checked_div(INBOUND_LOG_BUDGET_UNIT_BYTES)
+        .unwrap_or(0)
+        .saturating_add(1);
+    let max_units = INBOUND_LOG_MAX_IN_FLIGHT_BYTES / INBOUND_LOG_BUDGET_UNIT_BYTES;
+    if units > max_units {
+        return Err(format!(
+            "inbound event exceeds the {INBOUND_LOG_MAX_IN_FLIGHT_BYTES}-byte queue budget"
+        ));
+    }
+    u32::try_from(units).map_err(|_| "inbound event queue budget overflow".to_string())
+}
+
+fn reserve_inbound_log_queue(
+    io: &SessionIo,
+    session_id: &str,
+) -> Result<InboundLogQueueAdmission, String> {
+    let key = (io.store_path.clone(), session_id.to_string());
+    let mut queues = INBOUND_LOG_QUEUES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !INBOUND_LOG_ACCEPTING.load(Ordering::SeqCst) {
+        return Err("终端日志 worker 正在关闭".to_string());
+    }
+    let queue = if let Some(queue) = queues.get(&key) {
+        queue.clone()
+    } else {
+        let (sender, receiver) =
+            mpsc::channel::<InboundLogPersistenceRequest>(INBOUND_LOG_QUEUE_CAPACITY);
+        let state = Arc::new(InboundLogQueueState::new());
+        tauri::async_runtime::spawn(run_inbound_log_queue(
+            receiver,
+            Arc::clone(&state),
+            Arc::downgrade(&io.store),
+            io.store_path.clone(),
+            key.clone(),
+        ));
+        let queue = InboundLogQueue { sender, state };
+        queues.insert(key, queue.clone());
         queue
+    };
+    // Queue retirement and admission share this lock. Count a sender before
+    // releasing it so an idle worker cannot retire while this sender waits for
+    // bounded channel capacity outside the registry lock.
+    queue.state.pending_senders.fetch_add(1, Ordering::SeqCst);
+    Ok(InboundLogQueueAdmission {
+        sender: queue.sender,
+        state: queue.state,
+    })
+}
+
+fn reserve_inbound_log_budget_blocking(
+    units: u32,
+) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    #[cfg(test)]
+    {
+        inbound_log_budget()
+            .try_acquire_many_owned(units)
+            .map_err(|_| "终端日志全局字节配额已满".to_string())
+    }
+    #[cfg(not(test))]
+    {
+        inbound_log_budget()
+            .blocking_acquire_many_owned(units)
+            .map_err(|_| "终端日志全局队列已关闭".to_string())
+    }
+}
+
+async fn reserve_inbound_log_budget_async(
+    units: u32,
+) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    inbound_log_budget()
+        .acquire_many_owned(units)
+        .await
+        .map_err(|_| "终端日志全局队列已关闭".to_string())
+}
+
+fn enqueue_inbound_log_persistence_blocking(
+    request: InboundLogPersistenceRequest,
+) -> Result<(), String> {
+    if request._budget_permit.is_none() {
+        return Err("终端日志请求缺少全局内存配额".to_string());
+    }
+    let admission = reserve_inbound_log_queue(&request.io, &request.session_id)?;
+    #[cfg(test)]
+    {
+        admission
             .sender
-            .try_send(InboundLogPersistenceRequest {
-                io,
-                session_id,
-                source_runtime_id,
-                event,
-                raw_bytes,
-            })
+            .try_send(request)
             .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => {
-                    "终端事件队列已满，已跳过本次持久化和触发器处理".to_string()
-                }
+                mpsc::error::TrySendError::Full(_) => "终端日志队列已满".to_string(),
                 mpsc::error::TrySendError::Closed(_) => "终端日志 worker 已关闭".to_string(),
             })
-    };
-    result.map(|_| ())
+    }
+    #[cfg(not(test))]
+    {
+        admission
+            .sender
+            .blocking_send(request)
+            .map_err(|_| "终端日志 worker 已关闭".to_string())
+    }
+}
+
+async fn enqueue_inbound_log_persistence_async(
+    request: InboundLogPersistenceRequest,
+) -> Result<(), String> {
+    if request._budget_permit.is_none() {
+        return Err("终端日志请求缺少全局内存配额".to_string());
+    }
+    let admission = reserve_inbound_log_queue(&request.io, &request.session_id)?;
+    admission
+        .sender
+        .send(request)
+        .await
+        .map_err(|_| "终端日志 worker 已关闭".to_string())
 }
 
 async fn run_inbound_log_queue(
@@ -456,6 +686,7 @@ async fn run_inbound_log_queue(
     state: Arc<InboundLogQueueState>,
     store: Weak<Mutex<SessionStore>>,
     path: PathBuf,
+    key: (PathBuf, String),
 ) {
     let mut dirty = false;
     let mut last_persist = Instant::now();
@@ -475,7 +706,19 @@ async fn run_inbound_log_queue(
                 }
             }
         } else {
-            receiver.recv().await
+            match tokio::time::timeout(INBOUND_LOG_QUEUE_IDLE_TIMEOUT, receiver.recv()).await {
+                Ok(request) => request,
+                Err(_) => {
+                    // A sender is kept in the global registry while a session
+                    // is active. Retire idle queues under that same lock so a
+                    // concurrent enqueue either reaches this worker or creates
+                    // a fresh one after it has been removed.
+                    if retire_idle_inbound_log_queue(&key, &state, &receiver) {
+                        break;
+                    }
+                    continue;
+                }
+            }
         };
         let Some(first) = request else { break };
         let mut batch_bytes = first.raw_bytes.len();
@@ -509,6 +752,31 @@ async fn run_inbound_log_queue(
         persist_inbound_log_checkpoint(&store, &path).await;
     }
     state.finish();
+}
+
+fn retire_idle_inbound_log_queue(
+    key: &(PathBuf, String),
+    state: &Arc<InboundLogQueueState>,
+    receiver: &mpsc::Receiver<InboundLogPersistenceRequest>,
+) -> bool {
+    let mut queues = INBOUND_LOG_QUEUES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let owns_registry_entry = queues
+        .get(key)
+        .is_some_and(|queue| Arc::ptr_eq(&queue.state, state));
+    if owns_registry_entry {
+        // Queue sends wait outside the registry lock. A reserved sender keeps
+        // this worker alive until it either enqueues or is cancelled.
+        if state.pending_senders.load(Ordering::SeqCst) > 0 || !receiver.is_empty() {
+            return false;
+        }
+        queues.remove(key);
+    }
+    // A worker already detached by an update or replaced after a prior close
+    // has no registry owner and can exit safely.
+    true
 }
 
 async fn persist_inbound_log_checkpoint(store: &Weak<Mutex<SessionStore>>, path: &Path) -> bool {
@@ -602,6 +870,7 @@ fn persist_inbound_log_request(request: InboundLogPersistenceRequest) {
         source_runtime_id,
         mut event,
         raw_bytes,
+        _budget_permit,
     } = request;
     let mut event_recorded = false;
     if let Some(prepared_event) = event.as_ref().cloned() {

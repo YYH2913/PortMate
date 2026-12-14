@@ -234,7 +234,9 @@ impl SessionStore {
             .retain(|runtime| runtime.session_id != session_id);
         self.events.retain(|event| event.session_id != session_id);
         self.event_counts.remove(session_id);
+        self.rebuild_event_memory_accounting();
         self.terminal_screens.remove(session_id);
+        self.terminal_screen_reset_at.remove(session_id);
         self.transfers
             .retain(|transfer| transfer.session_id != session_id);
         self.timeline.retain(|mark| mark.session_id != session_id);
@@ -302,14 +304,18 @@ impl SessionStore {
             entry.1 = Some(text);
         }
 
+        let mut runtimes_by_session =
+            HashMap::<&str, &SessionRuntime>::with_capacity(self.runtimes.len());
+        for runtime in &self.runtimes {
+            runtimes_by_session
+                .entry(runtime.session_id.as_str())
+                .or_insert(runtime);
+        }
+
         self.profiles
             .iter()
             .filter_map(|profile| {
-                let runtime = self
-                    .runtimes
-                    .iter()
-                    .find(|runtime| runtime.session_id == profile.id)?
-                    .clone();
+                let runtime = (*runtimes_by_session.get(profile.id.as_str())?).clone();
                 let (log_lines, last_line) = log_stats
                     .get(profile.id.as_str())
                     .map(|(count, last)| (*count, last.map(ToOwned::to_owned)))

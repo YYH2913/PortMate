@@ -96,7 +96,8 @@ export class TerminalStateCache {
   }
 
   save(sessionId: string, state: SerializedTerminalState): boolean {
-    if (!sessionId || utf8ByteLength(state.serialized) > this.maxBytes) return false;
+    if (!sessionId) return false;
+    if (utf8ByteLength(state.serialized) > this.maxBytes) return false;
     const rows = normalizeDimension(state.rows);
     const legacyAlternateTimestamp = normalizeTerminalTimestamps([
       { line: 0, ts: state.alternateTimestamp },

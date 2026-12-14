@@ -53,8 +53,17 @@ pub struct SessionStore {
     /// so bounding a chatty session's log no longer rescans every session's events.
     #[serde(skip)]
     event_counts: HashMap<String, usize>,
+    /// Approximate in-memory size of event history; lazily rebuilt after load.
+    #[serde(skip)]
+    event_memory_bytes: Option<usize>,
+    #[serde(skip)]
+    audit_scope_counts: HashMap<Option<String>, usize>,
+    #[serde(skip)]
+    audit_counted_records: usize,
     #[serde(skip)]
     terminal_screens: HashMap<String, terminal::TerminalScreen>,
+    #[serde(default)]
+    terminal_screen_reset_at: HashMap<String, chrono::DateTime<chrono::Utc>>,
     /// Runtime-only bounded outbox for the desktop system-event sink. Cloned
     /// stores share it because several Tauri mutations use a
     /// clone-then-persist-then-swap transaction pattern.

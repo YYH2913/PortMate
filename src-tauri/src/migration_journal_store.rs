@@ -208,6 +208,21 @@ pub(super) fn load_active_profile_secret_migration_journal_metadata(
     }
 }
 
+pub(super) fn has_active_profile_secret_migration(path: &Path) -> Result<bool, String> {
+    if path.extension().and_then(|value| value.to_str()) != Some("sqlite3") {
+        return Err("凭据迁移恢复记录只支持 SQLite SessionStore".to_string());
+    }
+    let connection = crate::open_store_sqlite(path)
+        .map_err(|error| format!("无法打开 SQLite 检查凭据迁移恢复记录: {error}"))?;
+    connection
+        .query_row(
+            "select exists(select 1 from profile_secret_migrations where active = 1)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("无法检查凭据迁移恢复记录: {error}"))
+}
+
 pub(super) fn load_profile_secret_migration_journal(
     path: &Path,
 ) -> Result<Option<LoadedProfileSecretMigrationJournal>, String> {

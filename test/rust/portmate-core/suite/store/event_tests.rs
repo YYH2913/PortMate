@@ -394,3 +394,45 @@ fn system_event_outbox_is_bounded_and_reports_overflow() {
             .is_some_and(|error| error.contains("worker disconnected"))
     }));
 }
+
+#[test]
+fn terminal_screen_cache_eviction_replays_retained_history_before_live_output() {
+    let mut store = test_store();
+    let base = store.profile("test-session").unwrap();
+    let target_id = "test-session";
+    store
+        .record_stream_event(
+            target_id,
+            EventDirection::Inbound,
+            EventStream::Stdout,
+            "retained-before-cache-eviction ",
+        )
+        .unwrap();
+
+    for index in 0..16 {
+        let mut profile = base.clone();
+        profile.id = format!("eviction-session-{index}");
+        store.upsert_profile(profile.clone());
+        store
+            .record_stream_event(
+                &profile.id,
+                EventDirection::Inbound,
+                EventStream::Stdout,
+                format!("session-{index}"),
+            )
+            .unwrap();
+    }
+
+    store
+        .record_stream_event(
+            target_id,
+            EventDirection::Inbound,
+            EventStream::Stdout,
+            "new-output-after-eviction",
+        )
+        .unwrap();
+
+    let screen = store.screen(target_id).unwrap();
+    assert!(screen.contains("retained-before-cache-eviction"));
+    assert!(screen.contains("new-output-after-eviction"));
+}

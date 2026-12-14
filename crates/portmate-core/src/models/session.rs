@@ -67,7 +67,7 @@ impl Default for TerminalSettings {
             term: "xterm-256color".to_string(),
             rows: 32,
             cols: 120,
-            scrollback: 200_000,
+            scrollback: 20_000,
             font_family: "\"JetBrains Mono\", \"Noto Sans Mono CJK SC\", \"Sarasa Mono SC\", \"Microsoft YaHei UI\", monospace".to_string(),
             font_size: 13,
             theme: "portmate-dark".to_string(),

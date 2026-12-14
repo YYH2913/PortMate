@@ -164,6 +164,65 @@ export function commandHistoryCommands(
   return commandHistoryEntriesForSession(entries, sessionId).map((entry) => entry.command);
 }
 
+/**
+ * Index command history once and materialize a session's completion list only
+ * when a visible terminal asks for it. This avoids scanning and copying the
+ * full history separately for every saved session on each history update.
+ */
+export function commandHistoryBySessionLookup(
+  entries: readonly CommandHistoryEntry[],
+  sessionIds: readonly string[],
+): Readonly<Record<string, readonly string[]>> {
+  type IndexedCommand = { index: number; command: string };
+  const availableSessions = new Set(sessionIds);
+  const global: IndexedCommand[] = [];
+  const scoped = new Map<string, IndexedCommand[]>();
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const indexed = { index, command: entry.command };
+    if (entry.sessionId === null) {
+      global.push(indexed);
+    } else if (availableSessions.has(entry.sessionId)) {
+      const bucket = scoped.get(entry.sessionId);
+      if (bucket) bucket.push(indexed);
+      else scoped.set(entry.sessionId, [indexed]);
+    }
+  }
+
+  const cache = new Map<string, readonly string[]>();
+  const empty: readonly string[] = [];
+  const lookup = Object.create(null) as Record<string, readonly string[]>;
+  return new Proxy(lookup, {
+    get(target, property, receiver) {
+      if (typeof property !== "string" || !availableSessions.has(property)) {
+        return Reflect.get(target, property, receiver);
+      }
+      const cached = cache.get(property);
+      if (cached) return cached;
+      const local = scoped.get(property) ?? [];
+      if (!global.length) {
+        const commands = local.length ? local.map((entry) => entry.command) : empty;
+        cache.set(property, commands);
+        return commands;
+      }
+
+      const commands = new Array<string>(global.length + local.length);
+      let sharedIndex = 0;
+      let localIndex = 0;
+      let commandIndex = 0;
+      while (sharedIndex < global.length || localIndex < local.length) {
+        const next = localIndex >= local.length
+          || (sharedIndex < global.length && global[sharedIndex].index < local[localIndex].index)
+          ? global[sharedIndex++]
+          : local[localIndex++];
+        commands[commandIndex++] = next.command;
+      }
+      cache.set(property, commands);
+      return commands;
+    },
+  });
+}
+
 export function commandHistorySnapshot(entries: readonly CommandHistoryEntry[]): CommandHistorySnapshot {
   return {
     version: COMMAND_HISTORY_VERSION,
