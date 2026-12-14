@@ -81,7 +81,17 @@ export default function McpBridgeQuickStart({ paused, onOpen, onError }: {
       if (next.phase !== "running") throw new Error(next.message || t("mcp-bridge-has-not-started-check-the-service-settings"));
     } catch (error) {
       if (!gate.isCurrent("start", token)) return;
-      publishMcpHttpRuntimeMutation(runtimeMutation, { phase: "failed" });
+      // The mutation may have failed because another window already changed
+      // the service. Publish only a backend-confirmed state; never overwrite a
+      // peer's successful start with a local synthetic failure.
+      try {
+        const actual = await invokeBackend<McpHttpRuntimeStatus>("mcp_http_runtime_status", {});
+        if (gate.isCurrent("start", token)) {
+          publishMcpHttpRuntimeMutation(runtimeMutation, actual);
+        }
+      } catch {
+        // Keep the latest known state during a transient IPC failure.
+      }
       // Do not replace a dialog opened during startup or surface a notice
       // over a screen that the user has since locked.
       if (!pausedRef.current) {

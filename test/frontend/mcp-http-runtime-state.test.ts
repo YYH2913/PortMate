@@ -40,6 +40,16 @@ describe("shared MCP HTTP runtime status", () => {
 
 
 describe("cross-window MCP HTTP runtime status", () => {
+  it("does not let a stale local mutation overwrite a newer peer state", () => {
+    const mutation = beginMcpHttpRuntimeMutation()!;
+    const running = { phase: "running" as const, endpoint: "http://127.0.0.1:8787/mcp", pid: 42 };
+    applyPeerRuntimeStatus(running);
+
+    expect(publishMcpHttpRuntimeMutation(mutation, { phase: "failed" })).toBe(false);
+    expect(getMcpHttpRuntimeSnapshot()).toMatchObject(running);
+    finishMcpHttpRuntimeMutation(mutation);
+  });
+
   it("applies a peer mutation and rejects a status probe started before it", () => {
     const staleProbe = beginMcpHttpRuntimeProbe()!;
     applyPeerRuntimeStatus({ phase: "running", endpoint: "http://127.0.0.1:8787/mcp", pid: 42 });
