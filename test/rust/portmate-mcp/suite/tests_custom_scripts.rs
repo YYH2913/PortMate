@@ -13,6 +13,7 @@ fn host_scripts_never_fall_back_to_snapshot_execution() {
     let mut server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "script-client".into(),
         allow_write: false,
@@ -80,6 +81,7 @@ fn dynamic_host_tools_discover_and_call_through_authoritative_desktop_ipc() {
     let mut server = PortMateMcp {
         store,
         store_path: Some(store_path.clone()),
+        store_revision: None,
         ipc: Some(IpcEndpointFile {
             addr: address.to_string(),
             token: Some("host-test-token".into()),

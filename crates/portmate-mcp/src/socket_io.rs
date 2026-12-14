@@ -1,4 +1,4 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,47 @@ pub(super) fn read_stream_chunk_before(
             error
         }
     })
+}
+
+pub(super) fn write_stream_before(
+    stream: &mut TcpStream,
+    bytes: &[u8],
+    deadline: Instant,
+    timeout_message: &'static str,
+) -> io::Result<()> {
+    stream.set_nonblocking(true)?;
+    let result = (|| {
+        let mut written = 0;
+        while written < bytes.len() {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, timeout_message));
+            }
+            match stream.write(&bytes[written..]) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "failed to write socket data",
+                    ))
+                }
+                Ok(count) => written += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, timeout_message));
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(2)));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    })();
+    let restored = stream.set_nonblocking(false);
+    match (result, restored) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
 }
 
 fn read_nonblocking_before(

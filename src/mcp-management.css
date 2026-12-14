@@ -131,3 +131,16 @@
   .mcp-revoke-dialog { animation: none; }
   .mcp-actions button { transition: none; }
 }
+
+/* Keep the MCP audit list responsive when the stored history is very large. */
+.mcp-audit-list { padding-block: 0; }
+.mcp-audit-list > button {
+  box-sizing: border-box;
+  height: 76px;
+  min-height: 76px;
+  grid-template-rows: 16px 16px 14px;
+  align-content: center;
+  overflow: hidden;
+}
+.mcp-audit-list > button > span { height: 16px; }
+.mcp-audit-list > button > small { height: 14px; }

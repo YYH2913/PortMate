@@ -217,6 +217,7 @@ fn bridge_status_and_failed_writes_expose_the_ipc_failure_reason() {
     let mut server = PortMateMcp {
         store,
         store_path: Some(path),
+        store_revision: None,
         ipc: None,
         client_id: "diagnostic-client".into(),
         allow_write: false,

@@ -41,6 +41,7 @@ fn bridge_management_tools_require_their_declared_scopes() {
     let mut server = PortMateMcp {
         store: test_snapshot_store("bridge scope guard"),
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "unprivileged-client".to_string(),
         allow_write: true,
@@ -193,6 +194,7 @@ fn removed_legacy_tool_names_are_not_advertised_or_callable() {
         let mut server = PortMateMcp {
             store: test_snapshot_store("removed tool"),
             store_path: None,
+            store_revision: None,
             ipc: None,
             client_id: "removed-tool-client".to_string(),
             allow_write: true,
@@ -237,6 +239,7 @@ fn mcp_lists_concrete_resources_separately_from_templates() {
     let server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "resource-reader".to_string(),
         allow_write: false,
@@ -297,6 +300,7 @@ fn mcp_resource_uris_round_trip_opaque_session_and_transfer_ids() {
     let server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "opaque-reader".to_string(),
         allow_write: false,
@@ -422,6 +426,7 @@ fn standalone_mcp_log_search_applies_limit_after_session_authorization() {
     let mut server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "search-reader".into(),
         allow_write: false,
@@ -520,6 +525,7 @@ fn transfer_tools_filter_by_scope_session_and_limit_while_redacting_paths() {
     let mut server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "transfer-reader".to_string(),
         allow_write: false,
@@ -592,6 +598,7 @@ fn tunnel_read_scope_returns_a_stable_empty_list_without_desktop_ipc() {
     let mut server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "route-reader".to_string(),
         allow_write: false,

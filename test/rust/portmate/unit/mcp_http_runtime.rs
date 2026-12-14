@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn occupied_mcp_http_endpoint_is_a_failed_runtime_without_touching_listener() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut registry = McpHttpProcessRegistry::default();
+
+    let owner = preflight_mcp_http_bind(&mut registry, address, &format!("http://{address}/mcp"))
+        .unwrap()
+        .expect("occupied endpoint should be reported");
+
+    assert_eq!(owner.pid, 0, "no process was spawned for a bind conflict");
+    assert!(registry.process.is_none());
+    let failure = registry.failure.as_ref().unwrap();
+    assert_eq!(failure.owner(), owner);
+    let status = failed_mcp_http_runtime_status(failure);
+    assert_eq!(status.phase, McpHttpRuntimePhase::Failed);
+    assert!(status.message.as_deref().is_some_and(|message| message
+        .contains(&address.to_string())
+        && message.contains("未终止占用进程")));
+
+    assert!(std::net::TcpListener::bind(address).is_err());
+    drop(listener);
+}
+
+#[test]
 fn background_expiry_retries_token_failure_after_status_removed_the_process() {
     tauri::async_runtime::block_on(async {
         let root = tempfile::tempdir().unwrap();

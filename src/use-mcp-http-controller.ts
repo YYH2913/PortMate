@@ -1,6 +1,7 @@
 import { t } from "./i18n";
 import { requestAppConfirm } from "./app-dialog";
 import { useEffect, useRef, useState } from "react";
+import { beginMcpHttpRuntimeMutation, beginMcpHttpRuntimeProbe, finishMcpHttpRuntimeMutation, publishMcpHttpRuntimeMutation, publishMcpHttpRuntimeProbe, useMcpHttpRuntimeStatus } from "./mcp-http-runtime-state";
 import { invokeBackend, isBackendAvailable } from "./api";
 import { KeyedRequestGate } from "./keyed-request-gate";
 import { mcpGrantIsActive } from "./mcp-grant-state";
@@ -18,7 +19,7 @@ export function useMcpHttpController(grants: readonly McpGrant[]) {
   const [clientAddressAvailable, setClientAddressAvailable] = useState(true);
   const dirtyRef = useRef(false);
   const [token, setToken] = useState("");
-  const [runtime, setRuntime] = useState<McpHttpRuntimeStatus | null>(null);
+  const runtime = useMcpHttpRuntimeStatus();
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -83,14 +84,16 @@ export function useMcpHttpController(grants: readonly McpGrant[]) {
     if (gate.isActive("mutation")) return;
     const request = gate.begin("status");
     if (request === null) return;
+    const probe = beginMcpHttpRuntimeProbe();
+    if (probe === null) {
+      gate.finish("status", request);
+      return;
+    }
     try {
       const next = await invokeBackend<McpHttpRuntimeStatus>("mcp_http_runtime_status", {});
-      if (gate.isCurrent("status", request)) setRuntime(next);
+      if (gate.isCurrent("status", request)) publishMcpHttpRuntimeProbe(probe, next);
     } catch (cause) {
-      if (gate.isCurrent("status", request)) {
-        setRuntime(null);
-        setError(formatError(cause));
-      }
+      if (gate.isCurrent("status", request)) setError(formatError(cause));
     } finally {
       gate.finish("status", request);
     }
@@ -132,6 +135,11 @@ export function useMcpHttpController(grants: readonly McpGrant[]) {
       return;
     }
     if (!current()) return;
+    const runtimeMutation = beginMcpHttpRuntimeMutation();
+    if (!runtimeMutation) {
+      gate.finish("mutation", request);
+      return;
+    }
     gate.invalidate("status");
     gate.invalidate("access");
     setBusy(true);
@@ -140,7 +148,7 @@ export function useMcpHttpController(grants: readonly McpGrant[]) {
     try {
       if (action === "stop") {
         const next = await invokeBackend<McpHttpRuntimeStatus>("stop_mcp_http", {});
-        if (current()) setRuntime(next);
+        if (current()) publishMcpHttpRuntimeMutation(runtimeMutation, next);
       } else if (action === "rotate") {
         const access = await invokeBackend<McpHttpTokenResponse>("rotate_mcp_http_token", { expectedSettings: mcpHttpSettingsFromConfig(savedConfig!) });
         if (current()) { applyAccess(access); setNotice(t("new-token-generated-copy-the-client-access-configuration-again")); }
@@ -152,7 +160,7 @@ export function useMcpHttpController(grants: readonly McpGrant[]) {
         applyAccess(access);
         if (action === "start") {
           const next = await invokeBackend<McpHttpRuntimeStatus>("start_mcp_http", { expectedSettings: mcpHttpSettingsFromConfig(access.config) });
-          if (current()) { setRuntime(next); setNotice(t("service-started-access-json-is-ready-to-copy")); }
+          if (current()) { publishMcpHttpRuntimeMutation(runtimeMutation, next); setNotice(t("service-started-access-json-is-ready-to-copy")); }
         } else setNotice(identityChanged ? t("binding-updated-the-old-token-is-invalid-a-new") : t("settings-saved-2"));
       }
     } catch (cause) {
@@ -164,6 +172,7 @@ export function useMcpHttpController(grants: readonly McpGrant[]) {
         await refreshAccess();
       }
     } finally {
+      finishMcpHttpRuntimeMutation(runtimeMutation);
       if (gate.finish("mutation", request)) {
         setBusy(false);
         void refreshRuntime();
@@ -199,7 +208,6 @@ export function useMcpHttpController(grants: readonly McpGrant[]) {
       setToken("");
       setNotice(t("the-http-grant-is-no-longer-valid-select-and"));
       gate.invalidate("status");
-      setRuntime(null);
     }
     await refreshAccess();
     void refreshRuntime();

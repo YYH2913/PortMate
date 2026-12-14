@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 
+#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
 const WATCHDOG_THREAD_NAME: &str = "parent-watchdog";
 
 pub fn install_parent_watchdog_from_environment(variable_name: &str) -> Result<(), String> {
@@ -68,16 +69,36 @@ fn install_unix_parent_watchdog(parent_pid: u32) -> Result<(), String> {
     if unsafe { libc::getppid() } != parent_pid {
         return Err("parent process is no longer available".to_string());
     }
-    let _watchdog = std::thread::Builder::new()
-        .name(WATCHDOG_THREAD_NAME.to_string())
-        .spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if unsafe { libc::getppid() } != parent_pid {
-                std::process::exit(0);
-            }
-        })
-        .map_err(|error| format!("could not start parent process watchdog: {error}"))?;
-    Ok(())
+
+    #[cfg(target_os = "linux")]
+    {
+        // Linux can deliver a signal as soon as the direct parent exits. Recheck after
+        // arming it to close the race where the parent exits during this setup.
+        if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } != 0 {
+            return Err(format!(
+                "could not arm parent-exit signal: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if unsafe { libc::getppid() } != parent_pid {
+            std::process::exit(0);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _watchdog = std::thread::Builder::new()
+            .name(WATCHDOG_THREAD_NAME.to_string())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if unsafe { libc::getppid() } != parent_pid {
+                    std::process::exit(0);
+                }
+            })
+            .map_err(|error| format!("could not start parent process watchdog: {error}"))?;
+        Ok(())
+    }
 }
 
 #[cfg(windows)]

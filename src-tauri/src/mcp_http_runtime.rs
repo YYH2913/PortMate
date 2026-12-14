@@ -39,6 +39,7 @@ struct McpHttpProcessFailure {
     started_at: DateTime<Utc>,
     exit_status: String,
     diagnostics: McpHttpProcessDiagnostics,
+    message: Option<String>,
 }
 
 impl Drop for ManagedMcpHttpProcess {
@@ -486,6 +487,10 @@ fn start_mcp_http_process(
         _ => bind_ip,
     };
     let connect_address = std::net::SocketAddr::new(connect_ip, config.settings.port);
+    let bind_address = std::net::SocketAddr::new(bind_ip, config.settings.port);
+    if let Some(owner) = preflight_mcp_http_bind(&mut registry, bind_address, &config.endpoint)? {
+        return Ok(owner);
+    }
     let mut command = mcp_http_process_command(&executable, &state.store_path, &config);
     let child = command
         .spawn()
@@ -496,6 +501,39 @@ fn start_mcp_http_process(
         config.endpoint,
         connect_address,
     ))
+}
+
+/// Detect a stale or unrelated listener before spawning a sidecar. This does
+/// not attempt to identify or terminate the listener; only the owning process
+/// can safely do that. Reporting the conflict here avoids treating an
+/// unrelated server's readiness response as this sidecar's health check.
+fn preflight_mcp_http_bind(
+    registry: &mut McpHttpProcessRegistry,
+    address: std::net::SocketAddr,
+    endpoint: &str,
+) -> Result<Option<McpHttpProcessOwner>, String> {
+    match std::net::TcpListener::bind(address) {
+        Ok(listener) => {
+            drop(listener);
+            Ok(None)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            let started_at = Utc::now();
+            let owner = McpHttpProcessOwner { pid: 0, started_at };
+            registry.failure = Some(McpHttpProcessFailure {
+                pid: owner.pid,
+                endpoint: endpoint.to_string(),
+                started_at,
+                exit_status: String::new(),
+                diagnostics: Arc::new(Mutex::new(VecDeque::new())),
+                message: Some(format!(
+                    "MCP HTTP 监听地址 {address} 已被占用。PortMate 未终止占用进程；请释放该地址或修改监听设置后重试。"
+                )),
+            });
+            Ok(Some(owner))
+        }
+        Err(error) => Err(format!("无法检查 MCP HTTP 监听地址 {address}: {error}")),
+    }
 }
 
 fn install_mcp_http_process(
@@ -611,6 +649,7 @@ fn reap_mcp_http_process(registry: &mut McpHttpProcessRegistry) -> Result<(), St
             started_at: process.started_at,
             exit_status: status.to_string(),
             diagnostics: Arc::clone(&process.diagnostics),
+            message: None,
         });
     } else {
         registry.process = Some(process);
@@ -619,6 +658,12 @@ fn reap_mcp_http_process(registry: &mut McpHttpProcessRegistry) -> Result<(), St
 }
 
 fn mcp_http_failure_message(failure: &McpHttpProcessFailure) -> String {
+    if let Some(message) = &failure.message {
+        return message
+            .chars()
+            .take(MAX_MCP_HTTP_PROCESS_MESSAGE_CHARACTERS)
+            .collect();
+    }
     let diagnostics = failure
         .diagnostics
         .lock()

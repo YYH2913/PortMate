@@ -1,11 +1,11 @@
 import { t, useLocale, localizeDiagnostic } from "./i18n";
 import { requestAppConfirm } from "./app-dialog";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { CalendarClock, Copy, Dices, Download, KeyRound, ListX, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { invokeBackend, isBackendAvailable } from "./api";
 import { KeyedRequestGate } from "./keyed-request-gate";
-import { filterMcpAudit, MCP_AUDIT_GLOBAL_SESSION, mcpAuditDecisionOptions } from "./mcp-audit-state";
+import { filterSortedMcpAudit, MCP_AUDIT_GLOBAL_SESSION, MCP_AUDIT_ROW_HEIGHT, mcpAuditDecisionOptions, mcpAuditVisibleRange, sortMcpAudit } from "./mcp-audit-state";
 import { createMcpGrant, formatMcpGrantExpiryInput, generateMcpClientId, mcpGrantDraftHasUnsavedChanges, mcpGrantIsActive, mcpSessionAccessMode, parseMcpGrantExpiryInput, setMcpSessionAccessMode, MCP_NO_SESSIONS_SENTINEL } from "./mcp-grant-state";
 import McpHttpPanel from "./McpHttpPanel";
 import McpRevokeDialog from "./McpRevokeDialog";
@@ -19,7 +19,7 @@ type McpDialogTab = "grants" | "http" | "audit";
 type McpExpiryEditorState = { date: string; time: string };
 type McpRevokeConfirmation = Pick<McpGrant, "clientId" | "name">;
 
-export default function McpDialog({
+function McpDialog({
   grants,
   audit,
   sessions,
@@ -63,20 +63,33 @@ export default function McpDialog({
   const expiryDateInputRef = useRef<HTMLInputElement>(null);
   const loadedGrantRef = useRef<McpGrant | null>(grants[0] ?? null);
   const requestGateRef = useRef(new KeyedRequestGate<"grants" | "audit">());
+  const auditLoadedRef = useRef(audit.length > 0);
+  const auditListRef = useRef<HTMLDivElement>(null);
+  const [auditListViewport, setAuditListViewport] = useState({ firstVisible: 0, height: 480 });
 
-  const filteredAudit = useMemo(() => filterMcpAudit(audit, {
+  const sortedAudit = useMemo(() => tab === "audit" ? sortMcpAudit(audit) : [], [tab, audit]);
+  const filteredAudit = useMemo(() => tab === "audit" ? filterSortedMcpAudit(sortedAudit, {
     query: auditQuery,
     decision: auditDecision,
     sessionId: auditSessionId,
     scope: auditScope,
-  }), [audit, auditDecision, auditQuery, auditScope, auditSessionId]);
-  const selectedAudit = filteredAudit.find((record) => record.id === selectedAuditId) ?? filteredAudit[0] ?? null;
-  const decisionOptions = useMemo(() => mcpAuditDecisionOptions(audit), [audit]);
+  }) : [], [tab, sortedAudit, auditDecision, auditQuery, auditScope, auditSessionId]);
+  const selectedAuditIndex = selectedAuditId
+    ? filteredAudit.findIndex((record) => record.id === selectedAuditId)
+    : -1;
+  const selectedAudit = selectedAuditIndex >= 0 ? filteredAudit[selectedAuditIndex] : filteredAudit[0] ?? null;
+  const decisionOptions = useMemo(() => tab === "audit" ? mcpAuditDecisionOptions(audit) : [], [tab, audit]);
   const sessionNames = useMemo(() => new Map(sessions.map((session) => [session.profile.id, session.profile.name])), [sessions]);
   const auditSessionOptions = useMemo(() => {
+    if (tab !== "audit") return [];
     const ids = new Set(audit.flatMap((record) => record.sessionId ? [record.sessionId] : []));
     return [...ids].sort((left, right) => (sessionNames.get(left) ?? left).localeCompare(sessionNames.get(right) ?? right));
-  }, [audit, sessionNames]);
+  }, [tab, audit, sessionNames]);
+  const auditVisibleRange = mcpAuditVisibleRange(
+    filteredAudit.length,
+    auditListViewport.firstVisible * MCP_AUDIT_ROW_HEIGHT,
+    auditListViewport.height,
+  );
   const grantDirty = mcpGrantDraftHasUnsavedChanges(draft, loadedGrantRef.current);
   const expiryCandidate = expiryEditor
     ? parseMcpGrantExpiryInput(`${expiryEditor.date}T${expiryEditor.time}`)
@@ -200,7 +213,10 @@ export default function McpDialog({
     setAuditBusy(true);
     try {
       const next = await invokeBackend<AuditRecord[]>("list_mcp_audit", {});
-      if (requestGateRef.current.isCurrent("audit", token)) onAuditChange(next);
+      if (requestGateRef.current.isCurrent("audit", token)) {
+        auditLoadedRef.current = true;
+        onAuditChange(next);
+      }
     } catch (nextError) {
       if (requestGateRef.current.isCurrent("audit", token)) setError(formatError(nextError));
     } finally {
@@ -261,6 +277,55 @@ export default function McpDialog({
       if (requestGateRef.current.finish("audit", token)) setAuditBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (tab === "audit" && !auditLoadedRef.current && isBackendAvailable()) void refreshAudit();
+  }, [tab]);
+
+  useEffect(() => {
+    if (tab !== "audit") return;
+    const list = auditListRef.current;
+    if (!list) return;
+    const updateViewport = () => {
+      const firstVisible = Math.floor(list.scrollTop / MCP_AUDIT_ROW_HEIGHT);
+      const height = list.clientHeight;
+      setAuditListViewport((current) => current.firstVisible === firstVisible && current.height === height
+        ? current
+        : { firstVisible, height });
+    };
+    list.addEventListener("scroll", updateViewport, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateViewport);
+    observer?.observe(list);
+    updateViewport();
+    return () => {
+      list.removeEventListener("scroll", updateViewport);
+      observer?.disconnect();
+    };
+  }, [tab]);
+
+  useEffect(() => {
+    if (tab !== "audit") return;
+    const list = auditListRef.current;
+    if (list) {
+      list.scrollTop = 0;
+      setAuditListViewport((current) => current.firstVisible === 0
+        ? current
+        : { ...current, firstVisible: 0 });
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    if (tab !== "audit" || selectedAuditIndex < 0) return;
+    const list = auditListRef.current;
+    if (!list || list.clientHeight <= 0) return;
+    const rowTop = selectedAuditIndex * MCP_AUDIT_ROW_HEIGHT;
+    const rowBottom = rowTop + MCP_AUDIT_ROW_HEIGHT;
+    if (rowTop < list.scrollTop) {
+      list.scrollTop = rowTop;
+    } else if (rowBottom > list.scrollTop + list.clientHeight) {
+      list.scrollTop = rowBottom - list.clientHeight;
+    }
+  }, [tab, filteredAudit, selectedAuditIndex]);
 
   async function selectGrant(grant: McpGrant) {
     if (grantBusy) return;
@@ -556,15 +621,18 @@ export default function McpDialog({
             {auditExport ? <div className="mcp-audit-export"><span>{t("exported-records-sha-256", [auditExport.records, auditExport.sha256.slice(0, 12)])}</span><button type="button" title={t("copy-export-details")} aria-label={t("copy-mcp-audit-export-details")} onClick={() => void navigator.clipboard?.writeText(`${auditExport.path}\n${auditExport.checksumPath}\nSHA-256 ${auditExport.sha256}`).catch(() => {})}><Copy size={14} /></button></div> : null}
             {error ? <div className="utility-error">{localizeDiagnostic(error)}</div> : null}
             <div className="mcp-audit-workspace">
-              <div className="mcp-audit-list" role="listbox" aria-label={t("mcp-audit-records-2")}>
-                {filteredAudit.map((record) => (
-                  <button key={record.id} type="button" role="option" aria-selected={record.id === selectedAudit?.id} className={record.id === selectedAudit?.id ? "active" : ""} onClick={() => setSelectedAuditId(record.id)}>
+              <div ref={auditListRef} className="mcp-audit-list" role="listbox" aria-label={t("mcp-audit-records-2")}>
+                {filteredAudit.length ? <>
+                  <div aria-hidden="true" style={{ height: auditVisibleRange.top }} />
+                  {filteredAudit.slice(auditVisibleRange.start, auditVisibleRange.end).map((record, index) => (
+                  <button key={record.id} type="button" role="option" aria-selected={record.id === selectedAudit?.id} aria-setsize={filteredAudit.length} aria-posinset={auditVisibleRange.start + index + 1} className={record.id === selectedAudit?.id ? "active" : ""} onClick={() => setSelectedAuditId(record.id)}>
                     <span><strong>{record.action}</strong><time>{formatDateTime(record.ts)}</time></span>
                     <span><code>{record.actor}</code><em className={`decision-${record.decision}`}>{record.decision}</em></span>
                     <small>{record.sessionId ? sessionNames.get(record.sessionId) ?? record.sessionId : t("global")} · {record.details.scope ?? "scope unknown"}</small>
                   </button>
-                ))}
-                {!filteredAudit.length ? <div className="empty-pane top">{t("no-matching-audit-records")}</div> : null}
+                  ))}
+                  <div aria-hidden="true" style={{ height: auditVisibleRange.bottom }} />
+                </> : <div className="empty-pane top">{t("no-matching-audit-records")}</div>}
               </div>
               <div className="mcp-audit-inspector">
                 {selectedAudit ? <AuditInspector record={selectedAudit} sessionName={selectedAudit.sessionId ? sessionNames.get(selectedAudit.sessionId) : undefined} /> : <div className="empty-pane top">{t("select-an-audit-record")}</div>}
@@ -581,6 +649,8 @@ export default function McpDialog({
     </>
   );
 }
+
+export default memo(McpDialog);
 
 function AuditInspector({ record, sessionName }: { record: AuditRecord; sessionName?: string }) {
   useLocale();

@@ -71,6 +71,7 @@ fn content_upload_server(root: &std::path::Path, client_id: &str) -> PortMateMcp
     PortMateMcp {
         store,
         store_path: Some(root.join("portmate-store.sqlite3")),
+        store_revision: None,
         ipc: None,
         client_id: client_id.to_string(),
         allow_write: true,
@@ -85,6 +86,7 @@ fn content_upload_requires_an_explicit_transfer_grant() {
     let server = PortMateMcp {
         store: test_snapshot_store("denied content upload"),
         store_path: Some(root.join("portmate-store.sqlite3")),
+        store_revision: None,
         ipc: None,
         client_id: "legacy-trusted-client".to_string(),
         allow_write: true,
@@ -166,6 +168,7 @@ fn standalone_bridge_keeps_its_explicit_identity_after_revocation_or_removal() {
         client_id: resolve_mcp_client_id(&store, Some("explicit-reader")),
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         allow_write: false,
     };
@@ -870,7 +873,7 @@ fn standalone_store_loading_rejects_oversized_profile_collections() {
 
 #[test]
 fn initial_store_loading_distinguishes_unconfigured_and_invalid_paths() {
-    assert!(load_initial_store(None).unwrap().profiles.is_empty());
+    assert!(load_initial_store(None).unwrap().0.profiles.is_empty());
 
     let root = std::env::temp_dir().join(format!("portmate-mcp-initial-store-{}", Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
@@ -1124,6 +1127,7 @@ fn serial_break_fails_closed_without_desktop_ipc() {
     let mut server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "serial-operator".to_string(),
         allow_write: true,
@@ -1177,6 +1181,7 @@ fn explicit_read_grants_filter_sessions_resources_and_global_logs() {
     let mut server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "scoped-reader".to_string(),
         allow_write: false,
@@ -1273,6 +1278,7 @@ fn desktop_log_responses_are_rebounded_after_authorization_filtering() {
     let mut server = PortMateMcp {
         store,
         store_path: Some(store_path.clone()),
+        store_revision: None,
         ipc: Some(IpcEndpointFile {
             addr: address.to_string(),
             token: Some("ipc-limit-token".into()),
@@ -1337,6 +1343,7 @@ fn orphaned_snapshot_state_is_not_readable_without_desktop_ipc() {
     let mut server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "fallback-reader".to_string(),
         allow_write: false,
@@ -1384,6 +1391,7 @@ fn mcp_read_surfaces_redact_sensitive_metadata_without_mutating_the_store() {
     let mut server = PortMateMcp {
         store,
         store_path: None,
+        store_revision: None,
         ipc: None,
         client_id: "redaction-reader".to_string(),
         allow_write: false,

@@ -1,11 +1,11 @@
 use crate::keyring_store::read_secret_from_keyring;
-use crate::socket_io::read_stream_chunk_before;
+use crate::socket_io::{read_stream_chunk_before, write_stream_before};
 use anyhow::{anyhow, Context, Result};
 use portmate_core::MAX_MCP_BRIDGE_REQUEST_BYTES;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -146,14 +146,6 @@ pub(crate) fn call_ipc_value(
     // Recovery ends at connect(). Once any request bytes may have reached the
     // desktop, replaying a write could execute the command twice.
     let (mut stream, endpoint) = connect_current_endpoint(endpoint, store_path)?;
-    // Some socket runtimes reject SO_SNDTIMEO with EINVAL. The request is
-    // bounded and the IPC endpoint is loopback, so a blocking write is safe;
-    // the response still has an explicit deadline below.
-    if let Err(error) = stream.set_write_timeout(Some(IPC_WRITE_TIMEOUT)) {
-        if error.kind() != io::ErrorKind::InvalidInput {
-            return Err(error).context("failed to configure desktop IPC write timeout");
-        }
-    }
     let request = IpcRequest {
         token: endpoint_ipc_token(&endpoint)?,
         client_id: client_id.to_string(),
@@ -162,9 +154,13 @@ pub(crate) fn call_ipc_value(
         args,
     };
     let request = encode_ipc_request(&request, MAX_IPC_REQUEST_BYTES)?;
-    stream
-        .write_all(&request)
-        .context("desktop IPC request write failed; execution status is unknown, do not automatically repeat the command")?;
+    write_stream_before(
+        &mut stream,
+        &request,
+        Instant::now() + IPC_WRITE_TIMEOUT,
+        "desktop IPC request write deadline exceeded",
+    )
+    .context("desktop IPC request write failed; execution status is unknown, do not automatically repeat the command")?;
     stream
         .shutdown(Shutdown::Write)
         .context("desktop IPC request shutdown failed; execution status is unknown, do not automatically repeat the command")?;

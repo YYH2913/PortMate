@@ -236,7 +236,10 @@ pub(super) fn handle_http_request(request: HttpRequest, config: &HttpConfig) -> 
         return http_response(204, "No Content", "", origin.as_deref());
     }
     if request.method == "GET" && accepts_sse_http_response(&request) {
-        return http_sse_stream_start_response(&request, config);
+        return http_sse_stream_start_response(&request, config, |protocol_version| {
+            let server = PortMateMcp::new()?;
+            Ok(server.sse_state_payload(protocol_version))
+        });
     }
     if request.method != "POST" {
         return http_response(
@@ -341,7 +344,11 @@ pub(super) fn handle_http_json_rpc(value: Value) -> Result<Option<Value>> {
     dispatch_json_rpc_value(value, |request| server.handle(request))
 }
 
-fn http_sse_stream_start_response(request: &HttpRequest, config: &HttpConfig) -> String {
+fn http_sse_stream_start_response(
+    request: &HttpRequest,
+    config: &HttpConfig,
+    state_payload: impl FnOnce(&str) -> Result<Value>,
+) -> String {
     let origin = request.headers.get("origin").cloned();
     if let Err(error) = validate_origin(origin.as_deref(), &config.security) {
         return http_response(
@@ -377,7 +384,7 @@ fn http_sse_stream_start_response(request: &HttpRequest, config: &HttpConfig) ->
             "protocolVersion": protocol_version
         }),
     ));
-    let state = match mcp_sse_state_payload(protocol_version) {
+    let state = match state_payload(protocol_version) {
         Ok(state) => state,
         Err(error) => {
             return http_response(
@@ -398,7 +405,13 @@ fn write_http_sse_stream(
     config: &HttpConfig,
 ) -> Result<()> {
     let protocol_version = http_protocol_version(&request).to_string();
-    let response = http_sse_stream_start_response(&request, config);
+    let mut server = None;
+    let response = http_sse_stream_start_response(&request, config, |protocol_version| {
+        let instance = PortMateMcp::new()?;
+        let state = instance.sse_state_payload(protocol_version);
+        server = Some(instance);
+        Ok(state)
+    });
     stream.write_all(response.as_bytes())?;
     stream.flush()?;
     if !response.starts_with("HTTP/1.1 200 OK") {
@@ -406,20 +419,21 @@ fn write_http_sse_stream(
         return Ok(());
     }
 
+    let mut server = server.ok_or_else(|| anyhow!("MCP SSE state was not initialized"))?;
     let lease_deadline = Instant::now() + HTTP_SSE_LEASE;
     while Instant::now() < lease_deadline {
         thread::sleep(Duration::from_secs(5));
+        server.refresh_runtime_sources();
         let event = format!(
             ": keep-alive\n\n{}",
-            sse_event("portmate.state", &mcp_sse_state_payload(&protocol_version)?)
+            sse_event(
+                "portmate.state",
+                &server.sse_state_payload(&protocol_version)
+            )
         );
         stream.write_all(event.as_bytes())?;
         stream.flush()?;
     }
     let _ = stream.shutdown(Shutdown::Both);
     Ok(())
-}
-
-fn mcp_sse_state_payload(protocol_version: &str) -> Result<Value> {
-    Ok(PortMateMcp::new()?.sse_state_payload(protocol_version))
 }

@@ -230,6 +230,7 @@ fn mcp_refreshes_store_and_endpoint_between_json_rpc_envelopes() {
     let mut server = PortMateMcp {
         store: SessionStore::default(),
         store_path: Some(store_path.clone()),
+        store_revision: None,
         ipc: None,
         client_id: "refresh-client".to_string(),
         allow_write: false,

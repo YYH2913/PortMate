@@ -32,11 +32,12 @@ use json_rpc::{dispatch_json_rpc_value, error, JsonRpcRequest, JsonRpcResponse};
 
 use stdio_server::run_stdio_server;
 
-use store_loader::load_store_from_path;
+use store_loader::{load_store_from_path_with_revision, load_store_revision};
 
 struct PortMateMcp {
     store: SessionStore,
     store_path: Option<PathBuf>,
+    store_revision: Option<String>,
     ipc: Option<IpcEndpointFile>,
     client_id: String,
     allow_write: bool,
@@ -48,7 +49,7 @@ impl PortMateMcp {
             .ok()
             .filter(|value| !value.trim().is_empty())
             .map(PathBuf::from);
-        let store = load_initial_store(store_path.as_deref())?;
+        let (store, store_revision) = load_initial_store(store_path.as_deref())?;
         let ipc = store_path.as_deref().and_then(load_ipc_endpoint);
         let configured_client_id = std::env::var("PORTMATE_MCP_CLIENT_ID")
             .ok()
@@ -58,6 +59,7 @@ impl PortMateMcp {
         Ok(Self {
             store,
             store_path,
+            store_revision,
             ipc,
             client_id,
             allow_write: std::env::var("PORTMATE_MCP_TRUSTED").ok().as_deref() == Some("1"),
@@ -68,7 +70,23 @@ impl PortMateMcp {
         let Some(store_path) = self.store_path.clone() else {
             return;
         };
-        self.store = load_store_from_path(&store_path).unwrap_or_default();
+        let current_revision = load_store_revision(&store_path);
+        let should_reload = !matches!(
+            current_revision,
+            Ok(Some(ref revision)) if self.store_revision.as_ref() == Some(revision)
+        );
+        if should_reload {
+            match load_store_from_path_with_revision(&store_path) {
+                Ok((store, revision)) => {
+                    self.store = store;
+                    self.store_revision = revision;
+                }
+                Err(_) => {
+                    self.store = SessionStore::default();
+                    self.store_revision = None;
+                }
+            }
+        }
         let configured_client_id = std::env::var("PORTMATE_MCP_CLIENT_ID")
             .ok()
             .map(|value| value.trim().to_string())
@@ -235,11 +253,13 @@ impl PortMateMcp {
     }
 }
 
-fn load_initial_store(store_path: Option<&std::path::Path>) -> Result<SessionStore> {
+fn load_initial_store(
+    store_path: Option<&std::path::Path>,
+) -> Result<(SessionStore, Option<String>)> {
     let Some(store_path) = store_path else {
-        return Ok(SessionStore::default());
+        return Ok((SessionStore::default(), None));
     };
-    load_store_from_path(store_path).with_context(|| {
+    load_store_from_path_with_revision(store_path).with_context(|| {
         format!(
             "PORTMATE_STORE_PATH `{}` is not a readable PortMate Store",
             store_path.display()
