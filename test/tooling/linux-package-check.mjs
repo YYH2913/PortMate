@@ -116,7 +116,7 @@ try {
     0o644,
   );
   assertDesktopEntry(join(extracted, "usr", "share", "applications", "PortMate.desktop"));
-  assertSymlink(join(extracted, ".DirIcon"), "PortMate.png");
+  assertSymlink(join(extracted, ".DirIcon"), "portmate.png");
   assertSymlink(join(extracted, "PortMate.desktop"), "usr/share/applications/PortMate.desktop");
   assertSymlink(join(extracted, "portmate.png"), "usr/share/icons/hicolor/256x256@2/apps/portmate.png");
   assertSameFile(

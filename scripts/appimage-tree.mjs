@@ -8,9 +8,9 @@ import {
 import { join } from "node:path";
 
 export const APPIMAGE_ROOT_LINKS = Object.freeze({
-  ".DirIcon": "PortMate.png",
-  "PortMate.desktop": "usr/share/applications/PortMate.desktop",
   "portmate.png": "usr/share/icons/hicolor/256x256@2/apps/portmate.png",
+  ".DirIcon": "portmate.png",
+  "PortMate.desktop": "usr/share/applications/PortMate.desktop",
 });
 
 export function normalizeAppImageRootLinks(appDir) {

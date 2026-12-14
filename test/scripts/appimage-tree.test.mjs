@@ -49,6 +49,7 @@ function fixture() {
     ...Object.values(APPIMAGE_ROOT_LINKS),
     "usr/share/icons/hicolor/128x128/apps/portmate.png",
   ])) {
+    if (Object.hasOwn(APPIMAGE_ROOT_LINKS, target)) continue;
     const path = join(root, target);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, target);
