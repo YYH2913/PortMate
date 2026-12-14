@@ -20,6 +20,9 @@ fn managed_http_sidecar_exits_after_its_parent_dies() {
     fs::create_dir_all(&root).unwrap();
     let pid_path = root.join("sidecar.pid");
     let stderr_path = root.join("sidecar.stderr");
+    let reservation = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = reservation.local_addr().unwrap();
+    drop(reservation);
 
     let parent = Command::new("sh")
         .arg("-c")
@@ -27,7 +30,7 @@ fn managed_http_sidecar_exits_after_its_parent_dies() {
             r#"
 PORTMATE_MCP_PARENT_PID=$$ \
 PORTMATE_MCP_HTTP=1 \
-PORTMATE_MCP_HTTP_ADDR=127.0.0.1:0 \
+PORTMATE_MCP_HTTP_ADDR=$4 \
 PORTMATE_MCP_HTTP_TOKEN=portmate-parent-watchdog-test-token \
 "$1" --http </dev/null >/dev/null 2>"$3" &
 child=$!
@@ -40,6 +43,7 @@ kill -0 "$child"
         .arg(env!("CARGO_BIN_EXE_portmate-mcp"))
         .arg(&pid_path)
         .arg(&stderr_path)
+        .arg(address.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -66,6 +70,14 @@ kill -0 "$child"
         }
         thread::sleep(Duration::from_millis(20));
     }
+
+    let listener = std::net::TcpListener::bind(address).unwrap_or_else(|error| {
+        let diagnostics = fs::read_to_string(&stderr_path).unwrap_or_default();
+        panic!(
+            "MCP HTTP listener {address} remained after its parent exited: {error}; {diagnostics}"
+        );
+    });
+    drop(listener);
 
     fs::remove_dir_all(root).unwrap();
 }
