@@ -249,6 +249,9 @@ pub(super) async fn close_session_under_lifecycle_lock(
             "串口会话仍有 {remaining_serial_workers} 个后台任务正在释放，请稍后重新连接"
         ));
     }
+    if let Err(error) = prune_closed_serial_captures(&state.serial_captures, &session_id) {
+        eprintln!("PortMate: failed to prune closed serial captures: {error}");
+    }
     let stopped_tunnel_runtimes = stop_session_tunnel_runtimes(&state.tunnels, &session_id)?;
     let timed_out_tunnels = await_tunnel_listener_shutdowns(&stopped_tunnel_runtimes).await;
     if !timed_out_tunnels.is_empty() {

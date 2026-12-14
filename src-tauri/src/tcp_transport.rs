@@ -224,7 +224,7 @@ pub(super) fn read_tcp_stream(
                         (buffer[..size].to_vec(), Vec::new())
                     };
                     let has_protocol_bytes = !bytes.is_empty();
-                    record_channel_bytes_with_accepted_side_effect(
+                    record_channel_bytes_with_accepted_side_effect_async(
                         &io,
                         &session_id,
                         Some(&runtime_id),
@@ -239,7 +239,8 @@ pub(super) fn read_tcp_stream(
                                 let _ = tap.send(bytes.clone());
                             }
                         },
-                    );
+                    )
+                    .await;
                     for reply in replies {
                         let write_result =
                             write_tcp_bytes(&writer, &reply, "Telnet 协商回复写入").await;
@@ -286,7 +287,7 @@ pub(super) fn read_tcp_stream(
         if let Some(negotiator) = telnet.as_mut() {
             let bytes = negotiator.finish();
             if !bytes.is_empty() {
-                record_channel_bytes_with_accepted_side_effect(
+                record_channel_bytes_with_accepted_side_effect_async(
                     &io,
                     &session_id,
                     Some(&runtime_id),
@@ -299,17 +300,19 @@ pub(super) fn read_tcp_stream(
                     || {
                         let _ = tap.send(bytes.clone());
                     },
-                );
+                )
+                .await;
             }
         }
 
-        finish_channel_decoder(
+        finish_channel_decoder_async(
             &io,
             &session_id,
             &runtime_id,
             EventStream::Stdout,
             &mut decoder,
-        );
+        )
+        .await;
         let disconnect_reason = portmate_core::normalize_session_disconnect_reason(
             &disconnect_reason.unwrap_or_else(|| format!("{label} socket closed")),
         )

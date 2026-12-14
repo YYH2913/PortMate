@@ -18,5 +18,9 @@
   {
     "version": "1.8.0",
     "protocolVersion": "2025-06-18"
+  },
+  {
+    "version": "1.9.1",
+    "protocolVersion": "2025-06-18"
   }
 ]

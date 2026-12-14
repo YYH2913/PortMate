@@ -108,10 +108,14 @@ fn tcp_xmodem_receiver_rejects_a_future_block() {
         .unwrap();
         let failed = wait_for_transfer_terminal_state(&state, &task.id).await;
         assert_eq!(failed.status, TransferStatus::Failed, "{failed:?}");
-        assert!(failed
-            .message
-            .as_deref()
-            .is_some_and(|message| message.contains("失序数据块")));
+        assert!(
+            failed
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("失序数据块")),
+            "unexpected XModem failure: {:?}",
+            failed.message
+        );
         assert!(!destination.exists());
 
         tokio::time::timeout(Duration::from_secs(2), server)

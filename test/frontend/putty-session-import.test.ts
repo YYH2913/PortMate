@@ -88,7 +88,7 @@ ScrollbackLines=10000001
         "TerminalType 必须是 64 字节以内的标准终端名称，未导入",
         "TermWidth 必须是 1 到 1024 的整数，未导入终端列数",
         "TermHeight 必须是 1 到 512 的整数，未导入终端行数",
-        "ScrollbackLines 必须是 0 到 10000000 的整数，未导入终端滚屏",
+        "ScrollbackLines 必须是 0 到 100000 的整数，未导入终端滚屏",
       ]),
     })]);
     expect(invalid.warnings).toEqual(expect.arrayContaining([

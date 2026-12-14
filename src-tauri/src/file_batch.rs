@@ -58,7 +58,7 @@ pub(super) async fn start_file_batch_inner(
     let sftp = auxiliary.sftp().await?;
     let result = async {
         let mut plan = if request.source_remote {
-            plan_remote_file_batch(auxiliary.handle(), &request.paths).await?
+            plan_remote_file_batch(auxiliary.handle(), &sftp, &request.paths).await?
         } else {
             plan_local_file_batch(&request.paths)?
         };
@@ -183,32 +183,24 @@ pub(super) async fn start_file_batch_inner(
     auxiliary.ensure_current(state, "远端文件批次规划")?;
     let (prepared_files, directories_prepared, mut skipped, total_bytes) = result?;
 
-    let mut tasks = Vec::with_capacity(prepared_files.len());
-    for (source, _relative, target) in prepared_files {
-        let source = if request.source_remote {
-            format!("remote:{source}")
-        } else {
-            source
-        };
-        let destination = if request.destination_remote {
-            format!("remote:{target}")
-        } else {
-            target
-        };
-        tasks.push(
-            start_transfer_inner_for_ssh_runtime(
-                state,
-                StartTransferRequest {
-                    session_id: request.session_id.clone(),
-                    protocol: request.protocol.clone(),
-                    source,
-                    destination,
-                },
-                &planned_ssh_runtime_id,
-            )
-            .await?,
-        );
-    }
+    let requests = prepared_files
+        .into_iter()
+        .map(|(source, _relative, target)| StartTransferRequest {
+            session_id: request.session_id.clone(),
+            protocol: request.protocol.clone(),
+            source: if request.source_remote {
+                format!("remote:{source}")
+            } else {
+                source
+            },
+            destination: if request.destination_remote {
+                format!("remote:{target}")
+            } else {
+                target
+            },
+        })
+        .collect();
+    let tasks = start_transfer_batch_inner(state, requests, Some(&planned_ssh_runtime_id)).await?;
     skipped.sort();
     skipped.dedup();
     Ok(ExternalDropResult {

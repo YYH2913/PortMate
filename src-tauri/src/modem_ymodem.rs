@@ -130,10 +130,12 @@ pub(super) async fn ymodem_receive_file(
 
     let destination = ymodem_local_target_path(local_destination, &name)?;
     let mut expected = 1_u8;
+    let mut packet_retries = 0;
     let mut output = PendingLocalTransferOutput::create(&destination, "YModem 本地目标文件")?;
     let mut trailing_padding = 0_u64;
     let mut bytes_received = 0_u64;
     let mut bytes_written = 0_u64;
+    let mut out_of_order_block = None;
     let total = expected_size.unwrap_or(0) as u64;
     loop {
         check_modem_cancelled(state, &reader, progress).await?;
@@ -142,15 +144,33 @@ pub(super) async fn ymodem_receive_file(
             reader
                 .write_runtime_bytes(state, &[MODEM_ACK, MODEM_CRC_REQUEST])
                 .await?;
-            if let Ok(final_marker) =
-                modem_wait_for_next_marker(&mut reader, Duration::from_secs(5)).await
-            {
-                if final_marker != MODEM_EOT {
-                    let final_packet = modem_read_packet(&mut reader, final_marker).await?;
-                    if final_packet.block_no == 0 {
-                        reader.write_runtime_bytes(state, &[MODEM_ACK]).await?;
+            if let Some(block_no) = out_of_order_block {
+                return Err(format!(
+                    "YModem 收到失序数据块 {}，预期 {}",
+                    block_no, expected
+                ));
+            }
+            match modem_wait_for_next_marker(&mut reader, Duration::from_secs(5)).await {
+                Ok(MODEM_EOT) => {}
+                Ok(final_marker) => {
+                    let final_packet = match modem_read_packet(&mut reader, final_marker).await {
+                        Ok(packet) => packet,
+                        Err(error) if is_modem_packet_integrity_error(&error) => {
+                            reader.write_runtime_bytes(state, &[MODEM_NAK]).await?;
+                            return Err(error);
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    if !is_ymodem_empty_batch_block(final_marker, &final_packet) {
+                        reader.write_runtime_bytes(state, &[MODEM_NAK]).await?;
+                        return Err("YModem final batch block is invalid".to_string());
                     }
+                    reader.write_runtime_bytes(state, &[MODEM_ACK]).await?;
                 }
+                Err(error) if is_modem_timeout(&error) => {
+                    // Some single-file senders omit the optional final batch block.
+                }
+                Err(error) => return Err(error),
             }
             if let Some(expected_size) = expected_size {
                 let expected_size = expected_size as u64;
@@ -162,7 +182,18 @@ pub(super) async fn ymodem_receive_file(
             }
             break;
         }
-        let packet = modem_read_packet(&mut reader, marker).await?;
+        let packet = match modem_read_packet(&mut reader, marker).await {
+            Ok(packet) => packet,
+            Err(error) if is_modem_packet_integrity_error(&error) => {
+                reader.write_runtime_bytes(state, &[MODEM_NAK]).await?;
+                packet_retries += 1;
+                if packet_retries >= MODEM_MAX_RETRIES {
+                    return Err(error);
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if packet.block_no == expected {
             if let Some(expected_size) = expected_size {
                 append_modem_data_with_size_limit(
@@ -179,10 +210,17 @@ pub(super) async fn ymodem_receive_file(
                     &mut bytes_written,
                 )?;
             }
+            packet_retries = 0;
+            out_of_order_block = None;
             bytes_received = bytes_received
                 .checked_add(packet.data.len() as u64)
                 .ok_or_else(|| "YModem 接收字节数溢出".to_string())?;
-            progress.update(bytes_received, total).await?;
+            let progress_bytes = if expected_size.is_some() {
+                bytes_written
+            } else {
+                bytes_received
+            };
+            progress.update(progress_bytes, total).await?;
             expected = expected.wrapping_add(1);
         } else if bytes_received == 0 && packet.block_no == 0 && packet.data == metadata.data {
             // The sender may retry its metadata if the initial ACK was lost.
@@ -191,20 +229,36 @@ pub(super) async fn ymodem_receive_file(
                 .await?;
             continue;
         } else if bytes_received > 0 && packet.block_no == expected.wrapping_sub(1) {
-            // A lost ACK may retransmit the preceding data block. All other
-            // sequence numbers must fail, even when metadata omits the size.
+            // A lost ACK may retransmit the preceding data block.
+            packet_retries += 1;
+            reader.write_runtime_bytes(state, &[MODEM_ACK]).await?;
+            if packet_retries >= MODEM_MAX_RETRIES {
+                return Err("YModem sender repeatedly retransmitted the previous block".to_string());
+            }
+            continue;
         } else {
-            let _ = reader.write_runtime_bytes(state, &[MODEM_NAK]).await;
-            return Err(format!(
-                "YModem 收到失序数据块 {}，预期 {}",
-                packet.block_no, expected
-            ));
+            reader.write_runtime_bytes(state, &[MODEM_NAK]).await?;
+            packet_retries += 1;
+            out_of_order_block = Some(packet.block_no);
+            if packet_retries >= MODEM_MAX_RETRIES {
+                return Err(format!(
+                    "YModem 收到失序数据块 {}，预期 {}",
+                    packet.block_no, expected
+                ));
+            }
+            continue;
         }
         reader.write_runtime_bytes(state, &[MODEM_ACK]).await?;
     }
 
     output.finish()?;
     Ok(bytes_written)
+}
+
+pub(super) fn is_ymodem_empty_batch_block(marker: u8, packet: &ModemPacket) -> bool {
+    // YMODEM ends a batch with an empty filename in block 0. Only the first
+    // NUL is significant; senders may leave other bytes in the header block.
+    marker == MODEM_SOH && packet.block_no == 0 && packet.data.first() == Some(&0)
 }
 
 pub(super) fn ymodem_metadata_block(name: &str, total: u64) -> Result<Vec<u8>, String> {

@@ -170,7 +170,16 @@ pub(super) async fn transfer_file_via_tftp(
         &binding,
         progress,
     )
-    .await;
+    .await
+    .and_then(|bytes_done| {
+        ensure_local_transfer_source_size(&source, total, "TFTP 本地源")?;
+        if bytes_done != total {
+            return Err(format!(
+                "TFTP 传输大小不匹配: 已发送 {bytes_done}，预期 {total}"
+            ));
+        }
+        Ok(bytes_done)
+    });
     if result.is_err() {
         // Leave U-Boot's network command and return it to its prompt before
         // the next transfer. TFTP has no portable cancel packet.

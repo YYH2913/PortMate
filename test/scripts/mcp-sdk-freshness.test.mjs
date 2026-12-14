@@ -33,7 +33,12 @@ describe("MCP SDK freshness audit", () => {
     expect(parseLatestSdkVersion("nuget", JSON.stringify({
       versions: ["1.4.1", "2.0.0-rc.2", "2.0.0"],
     }))).toBe("2.0.0");
-    expect(parseLatestSdkVersion("github-release", JSON.stringify({ tag_name: "v0.12.1" }))).toBe("0.12.1");
+    expect(parseLatestSdkVersion("github-release", JSON.stringify([
+      { tag_name: "1.0.0-rc.1", draft: false, prerelease: false },
+      { tag_name: "v0.13.0-rc.1", draft: false, prerelease: true },
+      { tag_name: "v0.12.1", draft: false, prerelease: false },
+      { tag_name: "0.13.0", draft: true, prerelease: false },
+    ]))).toBe("0.12.1");
   });
 
   it("reports a stale matrix with the registry and newest covered versions", () => {

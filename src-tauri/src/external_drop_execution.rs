@@ -163,7 +163,7 @@ pub(super) async fn start_external_drop_inner(
     let directories_prepared = plan.directories.len();
     let total_bytes = plan.total_bytes;
     let skipped = plan.skipped;
-    let mut tasks = Vec::with_capacity(plan.files.len());
+    let mut transfers = Vec::with_capacity(plan.files.len());
     for file in plan.files {
         let source = file
             .source
@@ -188,20 +188,15 @@ pub(super) async fn start_external_drop_inner(
                 .display()
                 .to_string()
         };
-        let transfer = StartTransferRequest {
+        transfers.push(StartTransferRequest {
             session_id: request.session_id.clone(),
             protocol: request.protocol.clone(),
             source,
             destination,
-        };
-        tasks.push(
-            if let Some(runtime_id) = planned_ssh_runtime_id.as_deref() {
-                start_transfer_inner_for_ssh_runtime(state, transfer, runtime_id).await?
-            } else {
-                start_transfer_inner(state, transfer).await?
-            },
-        );
+        });
     }
+    let tasks =
+        start_transfer_batch_inner(state, transfers, planned_ssh_runtime_id.as_deref()).await?;
 
     Ok(ExternalDropResult {
         tasks,

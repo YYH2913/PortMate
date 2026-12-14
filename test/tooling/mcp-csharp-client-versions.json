@@ -56,6 +56,10 @@
     {
       "version": "2.4.0",
       "protocolVersion": "2025-06-18"
+    },
+    {
+      "version": "2.4.1",
+      "protocolVersion": "2025-06-18"
     }
   ]
 }

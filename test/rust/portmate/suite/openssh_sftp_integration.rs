@@ -5,6 +5,7 @@ pub(super) async fn exercise_openssh_sftp_operations(
     state: &AppState,
     profile: &SessionProfile,
     root: &std::path::Path,
+    sftp_start: &std::path::Path,
 ) {
     use std::os::unix::fs::PermissionsExt;
 
@@ -28,8 +29,8 @@ pub(super) async fn exercise_openssh_sftp_operations(
     let default_remote_directory = resolve_remote_drop_destination(&sftp, ".").await.unwrap();
     assert_eq!(
         default_remote_directory,
-        sftp.canonicalize(".").await.unwrap(),
-        "the default SFTP target must resolve to the server current directory"
+        sftp_start.to_str().unwrap(),
+        "the default SFTP target must resolve to the subsystem working directory"
     );
     drop(sftp);
     drop(auxiliary);
@@ -69,6 +70,49 @@ pub(super) async fn exercise_openssh_sftp_operations(
     assert!(default_entries
         .iter()
         .any(|entry| entry.path == default_remote_path));
+    let relative_entries = list_files_inner(
+        state,
+        ListFilesRequest {
+            session_id: Some(profile.id.clone()),
+            path: ".".to_string(),
+            remote: true,
+        },
+    )
+    .await
+    .unwrap();
+    let selected = relative_entries
+        .into_iter()
+        .find(|entry| entry.name == default_drop_name)
+        .unwrap();
+    assert_eq!(selected.path, default_drop_name);
+    let download_directory = root.join("relative-download");
+    fs::create_dir(&download_directory).unwrap();
+    let download = start_file_batch_inner(
+        state,
+        StartFileBatchRequest {
+            session_id: profile.id.clone(),
+            protocol: TransferProtocol::Sftp,
+            paths: vec![selected.path],
+            source_remote: true,
+            destination: download_directory.display().to_string(),
+            destination_remote: false,
+            conflict_policy: TransferConflictPolicy::Fail,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(download.tasks.len(), 1);
+    let download_task = wait_for_transfer_terminal_state(state, &download.tasks[0].id).await;
+    assert_eq!(
+        download_task.status,
+        TransferStatus::Completed,
+        "relative SFTP download failed: {:?}",
+        download_task.message
+    );
+    assert_eq!(
+        fs::read(download_directory.join(&default_drop_name)).unwrap(),
+        b"default remote directory"
+    );
     file_operation_inner(
         state,
         FileOperationRequest {

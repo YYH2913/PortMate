@@ -40,3 +40,36 @@ with tempfile.TemporaryDirectory() as tmp:
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+#[test]
+fn remote_download_explains_non_directory_and_symbolic_link_parents() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let real = root.join("real directory");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("firmware.bin"), b"test image").unwrap();
+    let file_parent = root.join("regular file");
+    fs::write(&file_parent, b"test file").unwrap();
+    let link_parent = root.join("linked directory");
+    std::os::unix::fs::symlink(&real, &link_parent).unwrap();
+
+    for (parent, diagnostic) in [
+        (file_parent, "Not a directory"),
+        (
+            link_parent,
+            "is a symbolic link. Open the target directory directly",
+        ),
+    ] {
+        let request = serde_json::to_string(&("plan", [parent.join("firmware.bin")])).unwrap();
+        let result = Command::new("python3")
+            .args(["-I", "-c", REMOTE_SAFE_TREE_SCRIPT, &request])
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty(), "unexpected download plan");
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(error.contains(parent.to_str().unwrap()), "{error}");
+        assert!(error.contains(diagnostic), "{error}");
+    }
+}

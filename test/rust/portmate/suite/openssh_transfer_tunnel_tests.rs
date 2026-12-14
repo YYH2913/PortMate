@@ -48,6 +48,14 @@ fn openssh_sftp_scp_and_tunnels_end_to_end() {
         &authorized_keys,
         port,
     );
+    // Keep exec at the login directory and start the SFTP subsystem elsewhere.
+    let sftp_start = root.join("sftp-start");
+    fs::create_dir(&sftp_start).unwrap();
+    let config = fs::read_to_string(&config_path).unwrap().replace(
+        "Subsystem sftp internal-sftp\n",
+        &format!("Subsystem sftp internal-sftp -d {}\n", sftp_start.display()),
+    );
+    fs::write(&config_path, config).unwrap();
 
     let mut sshd = spawn_openssh_test_server(sshd_path, &config_path);
 
@@ -105,7 +113,7 @@ fn openssh_sftp_scp_and_tunnels_end_to_end() {
         .await
         .expect("SSH PTY command output was not recorded");
 
-        exercise_openssh_sftp_operations(&state, &profile, &root).await;
+        exercise_openssh_sftp_operations(&state, &profile, &root, &sftp_start).await;
 
         exercise_openssh_scp_and_transfer_recovery(&state, &profile, &root).await;
 

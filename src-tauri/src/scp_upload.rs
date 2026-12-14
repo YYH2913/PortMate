@@ -155,8 +155,11 @@ pub(super) async fn scp_upload<H: SshExecChannelOpener>(
             if progress.cancel.load(Ordering::SeqCst) {
                 return Err(TRANSFER_CANCELLED_MESSAGE.to_string());
             }
+            let remaining = usize::try_from(size - copied)
+                .unwrap_or(usize::MAX)
+                .min(buffer.len());
             let read = file
-                .read(&mut buffer)
+                .read(&mut buffer[..remaining])
                 .map_err(|error| format!("读取本地文件失败: {error}"))?;
             if read == 0 {
                 break;

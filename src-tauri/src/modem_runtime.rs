@@ -310,7 +310,11 @@ impl ModemByteReader {
             }
             let bytes = match receiver.try_recv() {
                 Ok(bytes) => Some(bytes),
-                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                    return Err(format!(
+                        "modem byte stream overrun: dropped {skipped} chunks"
+                    ))
+                }
                 Err(broadcast::error::TryRecvError::Closed) => {
                     return Err("remote modem readiness stream closed".to_string())
                 }
@@ -325,7 +329,11 @@ impl ModemByteReader {
                     .await
                     {
                         Ok(Ok(bytes)) => Some(bytes),
-                        Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                        Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
+                            return Err(format!(
+                                "modem byte stream overrun: dropped {skipped} chunks"
+                            ))
+                        }
                         Ok(Err(broadcast::error::RecvError::Closed)) => {
                             return Err("remote modem readiness stream closed".to_string())
                         }
@@ -368,7 +376,11 @@ impl ModemByteReader {
                     self.pending.extend(bytes);
                     continue;
                 }
-                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                    return Err(format!(
+                        "modem byte stream overrun: dropped {skipped} chunks"
+                    ))
+                }
                 Err(broadcast::error::TryRecvError::Closed) => {
                     self.check_interrupted()?;
                     return Err("modem byte stream closed".to_string());
@@ -387,7 +399,11 @@ impl ModemByteReader {
             .await
             {
                 Ok(Ok(bytes)) => self.pending.extend(bytes),
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
+                    return Err(format!(
+                        "modem byte stream overrun: dropped {skipped} chunks"
+                    ))
+                }
                 Ok(Err(broadcast::error::RecvError::Closed)) => {
                     return Err("modem byte stream closed".to_string())
                 }
@@ -401,9 +417,19 @@ impl ModemByteReader {
         len: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, String> {
+        // Keep an absolute deadline so noise cannot extend a packet forever,
+        // while allowing a complete X/YModem payload to arrive at low serial
+        // baud rates. The per-byte idle timeout remains enforced by next_byte.
+        let multiplier = len.clamp(1, 32) as u32;
+        let total_timeout = timeout.saturating_mul(multiplier);
+        let started = Instant::now();
         let mut bytes = Vec::with_capacity(len);
         while bytes.len() < len {
-            bytes.push(self.next_byte(timeout).await?);
+            let remaining = total_timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err("modem byte timeout".to_string());
+            }
+            bytes.push(self.next_byte(remaining.min(timeout)).await?);
         }
         Ok(bytes)
     }
@@ -428,7 +454,11 @@ impl ModemByteReader {
                     self.pending.extend(bytes[max_len..].iter().copied());
                     return Ok(bytes[..max_len].to_vec());
                 }
-                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(broadcast::error::TryRecvError::Lagged(skipped)) => {
+                    return Err(format!(
+                        "modem byte stream overrun: dropped {skipped} chunks"
+                    ))
+                }
                 Err(broadcast::error::TryRecvError::Closed) => {
                     self.check_interrupted()?;
                     return Err("modem byte stream closed".to_string());
@@ -453,7 +483,11 @@ impl ModemByteReader {
                     self.pending.extend(bytes[max_len..].iter().copied());
                     return Ok(bytes[..max_len].to_vec());
                 }
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
+                    return Err(format!(
+                        "modem byte stream overrun: dropped {skipped} chunks"
+                    ))
+                }
                 Ok(Err(broadcast::error::RecvError::Closed)) => {
                     return Err("modem byte stream closed".to_string())
                 }

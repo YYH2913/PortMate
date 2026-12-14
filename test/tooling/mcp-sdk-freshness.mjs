@@ -69,7 +69,7 @@ export const MCP_SDK_SOURCES = Object.freeze([
     key: "swift",
     label: "Swift",
     matrixFile: "mcp-swift-client-versions.json",
-    registryUrl: "https://api.github.com/repos/modelcontextprotocol/swift-sdk/releases/latest",
+    registryUrl: "https://api.github.com/repos/modelcontextprotocol/swift-sdk/releases?per_page=100",
     responseFormat: "github-release",
   },
 ]);
@@ -129,8 +129,15 @@ export function parseLatestSdkVersion(responseFormat, body) {
     }
     case "nuget":
       return newestStableVersion(JSON.parse(body).versions ?? []);
-    case "github-release":
-      return requireStableVersion(JSON.parse(body).tag_name, "GitHub release tag");
+    case "github-release": {
+      const releases = JSON.parse(body);
+      if (!Array.isArray(releases)) {
+        throw new Error("GitHub releases response did not contain a release list");
+      }
+      return newestStableVersion(releases
+        .filter((release) => release && !release.draft && !release.prerelease)
+        .map((release) => release.tag_name));
+    }
     default:
       throw new Error(`Unsupported MCP SDK registry response format: ${responseFormat}`);
   }

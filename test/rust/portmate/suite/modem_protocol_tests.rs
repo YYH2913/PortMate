@@ -19,6 +19,39 @@ fn ymodem_metadata_preserves_significant_file_name_whitespace() {
 }
 
 #[test]
+fn ymodem_final_empty_batch_accepts_uninterpreted_header_tail() {
+    let mut data = vec![0; XMODEM_BLOCK_SIZE];
+    data[126] = 0xc2;
+    data[127] = 0x69;
+    let packet = ModemPacket { block_no: 0, data };
+
+    assert!(crate::modem_ymodem::is_ymodem_empty_batch_block(
+        MODEM_SOH, &packet
+    ));
+    assert!(!crate::modem_ymodem::is_ymodem_empty_batch_block(
+        MODEM_STX, &packet
+    ));
+
+    let packet = ModemPacket {
+        block_no: 1,
+        data: packet.data.clone(),
+    };
+    assert!(!crate::modem_ymodem::is_ymodem_empty_batch_block(
+        MODEM_SOH, &packet
+    ));
+
+    let mut nonempty_header = vec![0; XMODEM_BLOCK_SIZE];
+    nonempty_header[0] = b'x';
+    let packet = ModemPacket {
+        block_no: 0,
+        data: nonempty_header,
+    };
+    assert!(!crate::modem_ymodem::is_ymodem_empty_batch_block(
+        MODEM_SOH, &packet
+    ));
+}
+
+#[test]
 fn ymodem_directory_suffix_selects_an_incoming_file_before_directory_creation() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("new destination ");

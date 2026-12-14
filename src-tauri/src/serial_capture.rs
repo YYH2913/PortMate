@@ -17,6 +17,7 @@ pub const MAX_SERIAL_CAPTURE_BYTES: usize = 1024 * 1024;
 pub const MAX_SERIAL_CAPTURE_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_SERIAL_CAPTURE_HISTORY_FRAMES: usize = 4_096;
 pub const MAX_SERIAL_CAPTURE_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_RETAINED_CLOSED_SERIAL_CAPTURES: usize = 32;
 
 pub type SerialCaptureRegistry = Mutex<HashMap<String, Arc<Mutex<SerialCaptureBuffer>>>>;
 
@@ -101,6 +102,41 @@ pub fn serial_capture_for_session(
             .entry(session_id.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(SerialCaptureBuffer::default()))),
     ))
+}
+
+pub(super) fn prune_closed_serial_captures(
+    captures: &SerialCaptureMap,
+    keep_session_id: &str,
+) -> Result<(), String> {
+    let mut captures = captures.lock().map_err(|error| error.to_string())?;
+    let keep_current = captures.contains_key(keep_session_id);
+    let retain_other = if keep_current {
+        MAX_RETAINED_CLOSED_SERIAL_CAPTURES.saturating_sub(1)
+    } else {
+        MAX_RETAINED_CLOSED_SERIAL_CAPTURES
+    };
+    let mut closed = captures
+        .iter()
+        .filter(|(session_id, _)| session_id.as_str() != keep_session_id)
+        .filter_map(|(session_id, capture)| {
+            // Active serial runtimes and in-flight snapshot requests hold a
+            // strong handle. Only registry-only buffers are safe to evict.
+            if Arc::strong_count(capture) != 1 {
+                return None;
+            }
+            let latest_frame = capture
+                .lock()
+                .ok()
+                .and_then(|capture| capture.frames.back().map(|frame| frame.ts));
+            Some((session_id.clone(), latest_frame))
+        })
+        .collect::<Vec<_>>();
+    closed.sort_by_key(|(_, timestamp)| *timestamp);
+    let remove_count = closed.len().saturating_sub(retain_other);
+    for (session_id, _) in closed.into_iter().take(remove_count) {
+        captures.remove(&session_id);
+    }
+    Ok(())
 }
 
 pub fn record_serial_capture(

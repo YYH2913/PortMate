@@ -291,6 +291,9 @@ impl AsyncRead for File {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
         let poll = Pin::new(match self.state.f_read.as_mut() {
             Some(f) => f,
             None => {
@@ -304,6 +307,12 @@ impl AsyncRead for File {
                             .max_packet_len
                             .saturating_sub(READ_OVERHEAD_LENGTH) as u64
                     }) as usize;
+                if max_read_len == 0 {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "SFTP packet limit leaves no room for READ data",
+                    )));
+                }
 
                 let file_handle = self.handle.clone();
 
@@ -412,6 +421,9 @@ impl AsyncWrite for File {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<Result<usize, io::Error>> {
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
         if self.state.f_read.is_some() {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -425,6 +437,12 @@ impl AsyncWrite for File {
         }
 
         let max_write_len = self.max_write_packet_size();
+        if max_write_len == 0 {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SFTP packet limit leaves no room for WRITE data",
+            )));
+        }
 
         let len = usize::min(buf.len(), max_write_len);
         let data = buf[..len].to_vec();

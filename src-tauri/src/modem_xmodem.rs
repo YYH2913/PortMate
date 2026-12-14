@@ -76,6 +76,9 @@ pub(super) async fn xmodem_receive_file(
     progress: &TransferProgressContext,
 ) -> Result<u64, String> {
     let mut expected = 1_u8;
+    let mut last_accepted_block: Option<u8> = None;
+    let mut out_of_order_block: Option<u8> = None;
+    let mut packet_retries = 0;
     let mut output =
         PendingLocalTransferOutput::create(Path::new(local_destination), "XModem 本地目标文件")?;
     let mut trailing_padding = 0_u64;
@@ -89,18 +92,39 @@ pub(super) async fn xmodem_receive_file(
             first_packet = false;
             modem_wait_for_packet_marker(state, session_id, &mut reader).await?
         } else {
-            modem_wait_for_next_marker(&mut reader, Duration::from_secs(15)).await?
+            match modem_wait_for_next_marker(&mut reader, Duration::from_secs(15)).await {
+                Ok(marker) => marker,
+                Err(_) if out_of_order_block.is_some() => {
+                    return Err(format!(
+                        "XModem 收到失序数据块 {}，预期 {}",
+                        out_of_order_block.unwrap(),
+                        expected
+                    ));
+                }
+                Err(error) => return Err(error),
+            }
         };
         if marker == MODEM_EOT {
+            if let Some(block_no) = out_of_order_block {
+                return Err(format!(
+                    "XModem 收到失序数据块 {}，预期 {}",
+                    block_no, expected
+                ));
+            }
             reader.write_runtime_bytes(state, &[MODEM_ACK]).await?;
             break;
         }
         let packet = match modem_read_packet(&mut reader, marker).await {
             Ok(packet) => packet,
-            Err(error) => {
+            Err(error) if is_modem_packet_integrity_error(&error) => {
                 reader.write_runtime_bytes(state, &[MODEM_NAK]).await?;
-                return Err(error);
+                packet_retries += 1;
+                if packet_retries >= MODEM_MAX_RETRIES {
+                    return Err(error);
+                }
+                continue;
             }
+            Err(error) => return Err(error),
         };
         if packet.block_no == expected {
             append_modem_data_without_trailing_padding(
@@ -113,20 +137,31 @@ pub(super) async fn xmodem_receive_file(
                 .checked_add(packet.data.len() as u64)
                 .ok_or_else(|| "XModem 接收字节数溢出".to_string())?;
             progress.update(bytes_received, 0).await?;
+            last_accepted_block = Some(packet.block_no);
+            out_of_order_block = None;
+            packet_retries = 0;
             expected = expected.wrapping_add(1);
             reader.write_runtime_bytes(state, &[MODEM_ACK]).await?;
-        } else if expected != 1 && packet.block_no == expected.wrapping_sub(1) {
+        } else if last_accepted_block == Some(packet.block_no) {
             // A retransmitted block is safe to acknowledge without writing it
             // again. Any other number means the sender and receiver have lost
             // protocol ordering; acknowledging it would commit a truncated
             // file while silently dropping the missing block.
+            packet_retries += 1;
             reader.write_runtime_bytes(state, &[MODEM_ACK]).await?;
+            if packet_retries >= MODEM_MAX_RETRIES {
+                return Err("XModem sender repeatedly retransmitted the previous block".to_string());
+            }
         } else {
-            let _ = reader.write_runtime_bytes(state, &[MODEM_NAK]).await;
-            return Err(format!(
-                "XModem 收到失序数据块 {}，预期 {}",
-                packet.block_no, expected
-            ));
+            reader.write_runtime_bytes(state, &[MODEM_NAK]).await?;
+            packet_retries += 1;
+            out_of_order_block = Some(packet.block_no);
+            if packet_retries >= MODEM_MAX_RETRIES {
+                return Err(format!(
+                    "XModem 收到失序数据块 {}，预期 {}",
+                    packet.block_no, expected
+                ));
+            }
         }
     }
 

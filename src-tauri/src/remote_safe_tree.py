@@ -2,18 +2,37 @@
 
 Never fall back to path-based SFTP recursion when these primitives are absent.
 """
+import errno
 import json
 import os
 import stat
 import sys
 
 MAX_ENTRIES = 20000
-MAX_FILES = 1000
+MAX_FILES = 5000
+MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 MAX_DEPTH = 128
 
 
 def identity(metadata):
     return metadata.st_dev, metadata.st_ino, stat.S_IFMT(metadata.st_mode)
+
+
+def open_directory(parent, name, source):
+    try:
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    except OSError as error:
+        if error.errno in (errno.ENOTDIR, errno.ELOOP):
+            try:
+                metadata = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except OSError:
+                metadata = None
+            if metadata is not None and stat.S_ISLNK(metadata.st_mode):
+                raise RuntimeError(
+                    f"Remote path component {source!r} is a symbolic link. "
+                    "Open the target directory directly and retry."
+                ) from error
+        raise OSError(error.errno, error.strerror, source) from error
 
 
 def open_parent(path):
@@ -25,10 +44,10 @@ def open_parent(path):
     ancestors = []
     handles = [fd]
     try:
-        for part in parts[1:-1]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            ancestors.append((fd, part, identity(os.fstat(child)), child))
+        for index, part in enumerate(parts[1:-1], start=1):
+            child = open_directory(fd, part, "/".join(parts[:index + 1]))
             handles.append(child)
+            ancestors.append((fd, part, identity(os.fstat(child)), child))
             fd = child
         return fd, parts[-1], path, ancestors, handles
     except BaseException:
@@ -41,8 +60,19 @@ def run(action, paths, boundary=None):
     if os.name != "posix" or os.open not in os.supports_dir_fd or os.listdir not in os.supports_fd:
         raise RuntimeError("remote OS cannot provide descriptor-relative safe tree operations")
     plan = {"directories": [], "files": [], "skipped": []}
+    response_bytes = len(json.dumps(plan, ensure_ascii=True).encode("utf-8"))
     count = 0
     bindings = []
+
+    def append_plan_entry(collection, value):
+        nonlocal response_bytes
+        encoded_size = len(json.dumps(value, ensure_ascii=True).encode("utf-8"))
+        response_bytes += encoded_size
+        if plan[collection]:
+            response_bytes += 1  # JSON array separator
+        if response_bytes + 1 > MAX_OUTPUT_BYTES:  # trailing newline
+            raise ValueError("remote batch plan exceeds 4 MiB output limit")
+        plan[collection].append(value)
 
     def visit(parent, name, source, relative, depth):
         nonlocal count
@@ -51,12 +81,12 @@ def run(action, paths, boundary=None):
             raise ValueError("remote tree entry/depth limit exceeded")
         before = os.stat(name, dir_fd=parent, follow_symlinks=False)
         if stat.S_ISDIR(before.st_mode):
-            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            fd = open_directory(parent, name, source)
             bindings.append((parent, name, identity(before), fd))
             if identity(os.fstat(fd)) != identity(before):
                 raise RuntimeError("remote directory changed while opening")
             if action == "plan":
-                plan["directories"].append(relative)
+                append_plan_entry("directories", relative)
             # Bound directory listing memory as well as the recursive count.
             with os.scandir(fd) as entries:
                 children = []
@@ -80,9 +110,11 @@ def run(action, paths, boundary=None):
         elif stat.S_ISREG(before.st_mode):
             if len(plan["files"]) >= MAX_FILES:
                 raise ValueError("remote batch file limit exceeded")
-            plan["files"].append({"source": source, "relative": relative, "size": before.st_size})
+            append_plan_entry(
+                "files", {"source": source, "relative": relative, "size": before.st_size}
+            )
         else:
-            plan["skipped"].append(source + " (symbolic link or special file)")
+            append_plan_entry("skipped", source + " (symbolic link or special file)")
 
     parents = []
     try:
@@ -106,7 +138,10 @@ if __name__ == "__main__":
         action, paths = json.loads(sys.argv[1])
         if action not in ("delete", "plan"):
             raise ValueError("invalid tree operation")
-        print(json.dumps(run(action, paths), ensure_ascii=True))
+        response = json.dumps(run(action, paths), ensure_ascii=True)
+        if len(response.encode("utf-8")) + 1 > MAX_OUTPUT_BYTES:
+            raise ValueError("remote batch plan exceeds 4 MiB output limit")
+        print(response)
     except Exception as error:
         print("safe remote tree operation failed: " + str(error), file=sys.stderr)
         sys.exit(1)

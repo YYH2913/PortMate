@@ -69,7 +69,7 @@ pub(super) fn read_ssh_channel(
             }
             match message {
                 SshBackendMessage::Data(bytes) => {
-                    record_channel_bytes_with_accepted_side_effect(
+                    record_channel_bytes_with_accepted_side_effect_async(
                         &io,
                         &session_id,
                         Some(&runtime_id),
@@ -79,7 +79,8 @@ pub(super) fn read_ssh_channel(
                         || {
                             let _ = tap.send(bytes.clone());
                         },
-                    );
+                    )
+                    .await;
                 }
                 SshBackendMessage::ExtendedData { data: bytes, ext } => {
                     let stream = if ext == 1 {
@@ -87,7 +88,7 @@ pub(super) fn read_ssh_channel(
                     } else {
                         EventStream::Stdout
                     };
-                    record_channel_bytes_with_accepted_side_effect(
+                    record_channel_bytes_with_accepted_side_effect_async(
                         &io,
                         &session_id,
                         Some(&runtime_id),
@@ -101,7 +102,8 @@ pub(super) fn read_ssh_channel(
                         || {
                             let _ = tap.send(bytes.clone());
                         },
-                    );
+                    )
+                    .await;
                 }
                 SshBackendMessage::ExitStatus(exit_status) => {
                     record_runtime_system_event(
@@ -137,20 +139,22 @@ pub(super) fn read_ssh_channel(
         if !terminal_channel_open.load(Ordering::SeqCst) {
             return;
         }
-        finish_channel_decoder(
+        finish_channel_decoder_async(
             &io,
             &session_id,
             &runtime_id,
             EventStream::Stdout,
             &mut stdout_decoder,
-        );
-        finish_channel_decoder(
+        )
+        .await;
+        finish_channel_decoder_async(
             &io,
             &session_id,
             &runtime_id,
             EventStream::Stderr,
             &mut stderr_decoder,
-        );
+        )
+        .await;
         let disconnect_reason = portmate_core::normalize_session_disconnect_reason(
             &disconnect_reason.unwrap_or_else(|| "SSH channel closed".to_string()),
         )

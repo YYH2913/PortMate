@@ -199,8 +199,13 @@ pub(super) async fn modem_wait_for_next_marker(
     reader: &mut ModemByteReader,
     timeout: Duration,
 ) -> Result<u8, String> {
+    let started = Instant::now();
     loop {
-        match reader.next_byte(timeout).await? {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err("modem byte timeout".to_string());
+        }
+        match reader.next_byte(remaining).await? {
             MODEM_SOH => return Ok(MODEM_SOH),
             MODEM_STX => return Ok(MODEM_STX),
             MODEM_EOT => return Ok(MODEM_EOT),
@@ -222,12 +227,12 @@ pub(super) async fn modem_read_packet(
     let header = reader.read_exact(2, Duration::from_secs(5)).await?;
     let block_no = header[0];
     let inverse = header[1];
-    if block_no != 255_u8.wrapping_sub(inverse) {
-        return Err("modem packet block number check failed".to_string());
-    }
     let mut data = reader.read_exact(size + 2, Duration::from_secs(8)).await?;
     let received_crc = u16::from_be_bytes([data[size], data[size + 1]]);
     data.truncate(size);
+    if block_no != 255_u8.wrapping_sub(inverse) {
+        return Err("modem packet block number check failed".to_string());
+    }
     let actual_crc = crc16_xmodem(&data);
     if received_crc != actual_crc {
         return Err(format!(
@@ -235,6 +240,11 @@ pub(super) async fn modem_read_packet(
         ));
     }
     Ok(ModemPacket { block_no, data })
+}
+
+pub(super) fn is_modem_packet_integrity_error(error: &str) -> bool {
+    error.contains("modem packet block number check failed")
+        || error.contains("modem packet CRC mismatch")
 }
 
 pub(super) fn crc16_xmodem(data: &[u8]) -> u16 {
@@ -382,10 +392,10 @@ pub(super) fn parse_ymodem_metadata(data: &[u8]) -> (String, Option<usize>) {
     } else {
         &[]
     };
-    let rest = String::from_utf8_lossy(rest);
     let size = rest
-        .split_whitespace()
-        .next()
+        .split(|byte| *byte == 0 || byte.is_ascii_whitespace())
+        .find(|field| !field.is_empty())
+        .and_then(|field| std::str::from_utf8(field).ok())
         .and_then(|value| value.parse::<usize>().ok());
     (name, size)
 }

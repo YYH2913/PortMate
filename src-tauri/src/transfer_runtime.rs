@@ -126,6 +126,7 @@ pub(super) async fn start_transfer_inner_with_staging(
     start_transfer_inner_with_context(state, request, staging_path, None, commit_validation).await
 }
 
+#[cfg(test)]
 pub(super) async fn start_transfer_inner_for_ssh_runtime(
     state: &AppState,
     request: StartTransferRequest,
@@ -133,6 +134,154 @@ pub(super) async fn start_transfer_inner_for_ssh_runtime(
 ) -> Result<TransferTask, String> {
     start_transfer_inner_with_context(state, request, None, Some(expected_ssh_runtime_id), None)
         .await
+}
+
+pub(super) async fn start_transfer_batch_inner(
+    state: &AppState,
+    requests: Vec<StartTransferRequest>,
+    required_ssh_runtime_id: Option<&str>,
+) -> Result<Vec<TransferTask>, String> {
+    if requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    #[cfg(any(feature = "desktop", test))]
+    update_commands::ensure_not_updating(state)?;
+
+    let session_id = requests[0].session_id.clone();
+    if requests
+        .iter()
+        .any(|request| request.session_id != session_id)
+    {
+        return Err("文件批次不能跨会话入队".to_string());
+    }
+    let profile = {
+        let store = state.store.lock().map_err(|error| error.to_string())?;
+        store
+            .profile(&session_id)
+            .ok_or_else(|| format!("unknown session: {session_id}"))?
+    };
+    let requests = requests
+        .into_iter()
+        .map(|request| prepare_transfer_request(&profile, request))
+        .collect::<Result<Vec<_>, _>>()?;
+    let expected_ssh_runtime_id =
+        transfer_ssh_runtime_id(state, &requests[0], required_ssh_runtime_id)?;
+    for request in requests.iter().skip(1) {
+        let runtime_id = transfer_ssh_runtime_id(state, request, required_ssh_runtime_id)?;
+        if runtime_id != expected_ssh_runtime_id {
+            return Err("文件批次规划期间 SSH runtime 已变化，请刷新后重试".to_string());
+        }
+    }
+
+    let mut permits = Vec::with_capacity(requests.len());
+    for _ in 0..requests.len() {
+        permits.push(
+            Arc::clone(&state.transfer_task_slots)
+                .try_acquire_owned()
+                .map_err(|_| {
+                    format!("transfer runner limit reached ({MAX_ACTIVE_TRANSFER_TASKS})")
+                })?,
+        );
+    }
+    let task_ids = requests
+        .iter()
+        .map(|request| TransferTask {
+            id: Uuid::new_v4().to_string(),
+            session_id: request.session_id.clone(),
+            protocol: request.protocol.clone(),
+            source: request.source.clone(),
+            destination: request.destination.clone(),
+            bytes_total: 0,
+            bytes_done: 0,
+            status: TransferStatus::Queued,
+            message: Some("queued".to_string()),
+            started_at: None,
+            finished_at: None,
+            average_bytes_per_second: None,
+        })
+        .collect::<Vec<_>>();
+    let cancellations = task_ids
+        .iter()
+        .map(|_| Arc::new(TransferCancellation::new()))
+        .collect::<Vec<_>>();
+    let lane = transfer_lane(state, &session_id)?;
+    {
+        let mut registered = state
+            .transfer_cancellations
+            .lock()
+            .map_err(|error| error.to_string())?;
+        for (task, cancellation) in task_ids.iter().zip(&cancellations) {
+            registered.insert(task.id.clone(), Arc::clone(cancellation));
+        }
+    }
+
+    let queue_result = match state.store.lock() {
+        Ok(mut store) => {
+            commit_tracked_store_mutation(&mut store, &state.store_path, |next_store| {
+                #[cfg(any(feature = "desktop", test))]
+                update_commands::ensure_not_updating(state)?;
+                ensure_transfer_profile_exists(next_store, &session_id)?;
+                ensure_transfer_queue_capacity(next_store, &session_id, task_ids.len())?;
+                next_store.record_transfer_batch(task_ids.clone());
+                let route = transfer_route_label(&requests[0].source, &requests[0].destination);
+                let event_ids = next_store
+                    .record_system_event_tracked(
+                        &session_id,
+                        format!(
+                            "PortMate: file batch queued ({} transfers, {:?}, {route})",
+                            task_ids.len(),
+                            requests[0].protocol
+                        ),
+                    )
+                    .into_iter()
+                    .collect();
+                Ok(((), event_ids))
+            })
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    if let Err(error) = queue_result {
+        if let Ok(mut registered) = state.transfer_cancellations.lock() {
+            for (task, cancellation) in task_ids.iter().zip(&cancellations) {
+                if registered
+                    .get(&task.id)
+                    .is_some_and(|entry| Arc::ptr_eq(entry, cancellation))
+                {
+                    registered.remove(&task.id);
+                }
+            }
+        }
+        return Err(error);
+    }
+
+    emit_transfer_tasks(state, &task_ids);
+    let runner_batch = requests
+        .into_iter()
+        .zip(task_ids.iter().map(|task| task.id.clone()))
+        .zip(cancellations)
+        .zip(permits)
+        .map(|(((request, task_id), cancellation), permit)| {
+            (request, task_id, cancellation, permit)
+        })
+        .collect::<Vec<_>>();
+    let runner_state = state.clone();
+    let runner_lane = lane;
+    let expected_ssh_runtime_id = expected_ssh_runtime_id.clone();
+    tauri::async_runtime::spawn(async move {
+        for (request, task_id, cancellation, permit) in runner_batch {
+            let _task_permit = permit;
+            run_queued_transfer(
+                runner_state.clone(),
+                request,
+                task_id,
+                cancellation,
+                Arc::clone(&runner_lane),
+                expected_ssh_runtime_id.clone(),
+            )
+            .await;
+        }
+    });
+    Ok(task_ids)
 }
 
 async fn start_transfer_inner_with_context(

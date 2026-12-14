@@ -134,11 +134,17 @@ pub(crate) fn get_profile_secret_migration_recovery(
     state: State<'_, AppState>,
 ) -> Result<Option<ProfileSecretMigrationRecoverySummary>, String> {
     let _credential_guard = lock_credential_operations(state.inner())?;
-    let store = state.store.lock().map_err(|error| error.to_string())?;
-    verify_store_snapshot_is_current(&state.store_path)?;
+    // Most opens have no interrupted migration. Check the indexed active flag
+    // first so the normal Stronghold path avoids deserializing the journal,
+    // locking the in-memory Store, and running a whole-store consistency check.
+    if !has_active_profile_secret_migration(&state.store_path)? {
+        return Ok(None);
+    }
     let Some(journal) = load_profile_secret_migration_journal(&state.store_path)? else {
         return Ok(None);
     };
+    let store = state.store.lock().map_err(|error| error.to_string())?;
+    verify_store_snapshot_is_current(&state.store_path)?;
     Ok(Some(profile_secret_migration_recovery_summary(
         &store,
         &journal,

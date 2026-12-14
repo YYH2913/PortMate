@@ -29,6 +29,11 @@ pub(crate) async fn send_one_key(
         if status != SessionStatus::Connected {
             return Err("OneKey 只能发送到已连接会话".to_string());
         }
+        if request.source == OneKeySendSource::PromptCompletion
+            && request.expected_connected_since.is_none()
+        {
+            return Err("OneKey 提示补全缺少连接代际，请刷新终端后重试".to_string());
+        }
         validate_one_key_connection_generation(
             &store,
             &request.session_id,

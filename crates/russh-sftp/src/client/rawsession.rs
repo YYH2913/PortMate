@@ -252,7 +252,10 @@ impl RawSftpSession {
 
         let (tx, rx) = oneshot::channel();
         self.requests.insert(id, tx);
-        self.tx.send(bytes)?;
+        if let Err(error) = self.tx.send(bytes) {
+            self.requests.remove(&id);
+            return Err(error.into());
+        }
 
         Ok(rx)
     }

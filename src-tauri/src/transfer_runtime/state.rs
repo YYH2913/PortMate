@@ -340,3 +340,12 @@ pub(crate) fn emit_transfer_task(state: &AppState, task: &TransferTask) {
         let _ = app_handle.emit("portmate-transfer-task", task.clone());
     }
 }
+
+pub(crate) fn emit_transfer_tasks(state: &AppState, tasks: &[TransferTask]) {
+    if tasks.is_empty() {
+        return;
+    }
+    if let Some(app_handle) = &state.app_handle {
+        let _ = app_handle.emit("portmate-transfer-tasks", tasks.to_vec());
+    }
+}

@@ -64,12 +64,28 @@ pub(super) fn plan_local_file_batch(paths: &[String]) -> Result<FileBatchPlan, S
 
 pub(super) async fn plan_remote_file_batch(
     handle: Arc<tokio::sync::Mutex<SshBackendSession>>,
+    sftp: &SftpBackendSession,
     paths: &[String],
 ) -> Result<FileBatchPlan, String> {
     let mut roots = paths
         .iter()
         .map(|path| normalize_remote_batch_source(path))
         .collect::<Result<Vec<_>, _>>()?;
+    if roots.iter().any(|path| !path.starts_with('/')) {
+        // Relative paths from the file browser are relative to SFTP's
+        // working directory. The separate exec channel can start elsewhere.
+        let directory = sftp
+            .canonicalize(".")
+            .await
+            .map_err(|error| format!("解析 SSH 默认远端目录失败: {error}"))?;
+        if !directory.starts_with('/') {
+            return Err("SFTP returned a non-absolute working directory".into());
+        }
+        validate_remote_drop_destination(&directory)?;
+        for path in roots.iter_mut().filter(|path| !path.starts_with('/')) {
+            *path = remote_join_path(&directory, path);
+        }
+    }
     roots.sort_by_key(|path| batch_path_depth(path));
     let mut selected: Vec<String> = Vec::new();
     for path in roots {
