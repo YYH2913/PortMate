@@ -6,6 +6,8 @@ RUN apt-get update \
     && apt-get install --yes --no-install-recommends maven openjdk-21-jdk-headless \
     && rm -rf /var/lib/apt/lists/*
 
+COPY test/compat/maven-settings.xml /root/.m2/settings.xml
+
 WORKDIR /workspace
 COPY test/compat/apache-mina-sftp/pom.xml ./pom.xml
 COPY test/compat/apache-mina-sftp/src ./src
