@@ -26,15 +26,18 @@ STUN servers. **Advanced settings** contains the hostname, address mode, listene
 MTU and latency preference. Clearing all listeners disables inbound connections.
 UPnP port mapping and relaying for unrelated networks are disabled.
 
-DHCP and static mode create a virtual adapter and require administrator rights on
-Windows, root on macOS, or the necessary Linux network privileges (including
-`CAP_NET_ADMIN` and access to `/dev/net/tun`). PortMate does not elevate automatically.
+DHCP and static mode request administrator approval when EasyTier needs a virtual
+adapter. Windows uses UAC, macOS uses the system administrator dialog, and Linux
+uses polkit. Linux requires a desktop authentication agent and access to
+`/dev/net/tun`. If you dismiss the prompt, click **Connect network** to retry.
 **Relay only** avoids creating an adapter, so local SSH and other applications cannot
 use a virtual IP from that mode.
 
 **Connect network** prepares the built-in core locally, starts it as an owned child
 process and opens **Running status**. This page shows the local node, connected
-peers, routes, latency, cumulative traffic and redacted logs. The local node is
+peers, routes, latency, cumulative traffic and redacted logs. For a connection
+started by the authorization dialog, the page shows peer IDs and omits peer IP,
+route, latency and traffic details. The local node is
 excluded from the peer count. A single configuration is saved; **New configuration**
 resets the draft, which replaces saved settings only on Save or Connect.
 
@@ -70,11 +73,14 @@ enable the `bundled-easytier` feature without the desktop window runtime.
 
 Saved settings contain no network secret. Enter the secret on each start; the form
 clears it after successful launch. The core reads a temporary configuration in a
-private application-data directory (0700 directory and 0600 file on Unix), which
-normal stop/exit removes. Abrupt power loss or forced process termination can leave
+private directory (0700 directory and 0600 file on Unix), which normal stop/exit
+removes. The authorized helper uses its own administrator-only working directory.
+Abrupt power loss or forced termination of the helper can leave
 this file behind. Status responses omit the raw core configuration; logs redact
 credentials. The management RPC uses a random loopback port, accepts only loopback
-addresses and verifies the expected instance identity on queries.
+addresses and verifies the expected instance identity on queries. For connections
+launched by the authorization dialog, the helper rejects all management RPC clients
+and gets status from the core’s console events.
 
 The built-in EasyTier executables remain separate processes, unmodified and
 independent of PortMate's Rust libraries. EasyTier uses
@@ -91,17 +97,18 @@ and not endorsed by them. See [the full attribution notice](../licenses/EasyTier
 
 Npcap (by the Nmap Project) is **not** LGPL software and is not included in PortMate
 installers, portable packages or embedded payloads. Its Packet.dll is excluded even
-though it occurs in the upstream EasyTier ZIP. Windows EasyTier needs a separate
-local Npcap installation, including its driver; Linux and macOS do not.
+though it occurs in the upstream EasyTier ZIP. Windows loads Packet.dll before
+the EasyTier 2.6.4 core reads its configuration, so relay mode also needs the
+local Npcap installation. This dependency applies only to Windows.
 
 In **Component settings**, review the official [Npcap EULA](https://github.com/nmap/npcap/blob/v1.90/LICENSE)
-and [download source](https://npcap.com/#download). Click **Download official Npcap**
-and confirm the native prompt. PortMate downloads the pinned 1.90 installer directly
+and [download source](https://npcap.com/#download). Click **Download and install Npcap**
+and confirm the download. PortMate downloads the pinned 1.90 installer directly
 from `https://npcap.com/dist/npcap-1.90.exe`, with a size/deadline limit and no redirects,
 and verifies SHA-256, Windows Authenticode and the Nmap/Insecure.Com publisher.
-The installer is not launched by downloading. The separate **Open interactive installer**
-action requires another confirmation and opens the official GUI and Windows UAC,
-without silent switches, automatic EULA acceptance or preset driver choices.
+After verification, a second confirmation opens the official installer. If you
+decline, **Open interactive installer** resumes setup using the verified download.
+Review the EULA and driver options in the installer and confirm Windows UAC yourself.
 After completion, click **Recheck installation**; restart Windows if requested.
 Cancelling or failing setup never starts networking. An already installed copy is reused.
 
@@ -143,9 +150,10 @@ UPnP 端口映射和其他网络的中继转发默认关闭。
 对等节点、路由、延迟、累计收发量与脱敏日志。当前保存一份配置，“新建配置”重置草稿，保存或连接后才替换。
 关闭窗口后网络继续运行；断开、正常退出 PortMate 或准备安装已验证的更新时停止托管进程树。
 
-创建虚拟网卡需要 Windows 管理员权限、macOS root 权限，或 Linux 相应的网络权限
-（包括 `CAP_NET_ADMIN` 与 `/dev/net/tun` 访问权限），应用不自动提权。仅中继模式无需网卡，
-本机 SSH 等应用也无法通过该模式的虚拟 IP 访问组网。
+DHCP 和静态地址模式创建虚拟网卡时会按需请求系统授权。Windows 使用 UAC，macOS 使用系统管理员对话框，
+Linux 使用 polkit，需要运行桌面认证代理并能访问 `/dev/net/tun`。取消授权后可重新点击「连接组网」。
+仅中继模式无需网卡或授权，本机 SSH 等应用也无法通过该模式的虚拟 IP 访问组网。
+通过授权对话框启动的组网显示节点 ID 和脱敏日志，节点地址、路由、延迟和流量明细暂不可用。
 
 ### 内置组件与源码构建
 
@@ -164,8 +172,9 @@ Tauri 开发和生产构建自动运行 `npm run easytier:prepare`，构建阶�
 ### 密钥与许可
 
 偏好配置不保存网络密钥，每次启动需重新填写，启动成功后输入框清空。
-运行期私有临时配置正常停止时删除；Unix 目录权限为 0700、密钥文件为 0600，强制结束或断电可能留下临时文件。
-状态不返回原始配置，日志密钥脱敏，管理 RPC 只监听随机本机回环端口并核对实例身份。
+运行期私有临时配置正常停止时删除。Unix 目录权限为 0700，密钥文件为 0600。提权后台使用单独的管理员专用目录，
+强制结束后台进程或断电可能留下临时文件。日志密钥脱敏。普通连接的管理 RPC 只监听随机本机回环端口
+并核对实例身份。系统授权启动的后台拒绝所有管理 RPC 客户端，从核心的控制台事件获取状态。
 
 内置上游程序作为独立进程执行，未链接到 PortMate 的 Rust 库中。EasyTier 遵循 LGPL-3.0
 （包含 GPL-3.0 条款），两份许可文本与对应源码链接一并内置，并写入运行目录。
@@ -176,14 +185,15 @@ Tauri 开发和生产构建自动运行 `npm run easytier:prepare`，构建阶�
 
 Npcap 由 Nmap Project 提供，**并非 LGPL 软件**。PortMate 安装包、便携包和内置载荷均
 不包含 Npcap 或 Packet.dll；即使上游 EasyTier ZIP 内带有该 DLL，也会在构建时排除。
-Windows EasyTier 需要本机另行安装 Npcap 及其驱动，Linux/macOS 不需要。
+Windows 会在 EasyTier 2.6.4 核心读取配置前加载 Packet.dll，因此仅中继模式也要求本机安装 Npcap。
+这项依赖仅适用于 Windows。
 
 进入组件设置，阅读 [Npcap 自身许可](https://github.com/nmap/npcap/blob/v1.90/LICENSE) 与
-[官方下载来源](https://npcap.com/#download)。点击下载并确认原生提示后，仅从
+[官方下载来源](https://npcap.com/#download)。点击「下载并安装 Npcap」并确认下载后，仅从
 `https://npcap.com/dist/npcap-1.90.exe` 获取固定版本安装器，限制大小与超时、禁止跳转，
-核对 SHA-256、Windows Authenticode 和 Nmap/Insecure.Com 发布者。下载完成不会启动安装器。
-另行点击「打开交互式安装器」并确认后，才打开官方安装界面及 Windows UAC；
-不传静默参数、不代替接受 EULA、不预选驱动选项。完成安装后重新检测，按要求重启 Windows。
+核对 SHA-256、Windows Authenticode 和 Nmap/Insecure.Com 发布者。校验通过后再次确认即可打开官方安装器。
+如果取消打开，可点击「打开交互式安装器」继续使用已校验的下载。
+请在安装时自行确认 EULA、驱动选项与 Windows UAC。安装结束后重新检测，按要求重启 Windows。
 取消或失败不会自动开始组网；已安装时复用本机组件。
 
 检测仅使用 Windows 原生系统目录，不搜索 PATH、当前目录或网上拆出的 DLL。

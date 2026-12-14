@@ -87,6 +87,11 @@ include!("backend_transport.rs");
 
 #[cfg(feature = "desktop")]
 pub use app_bootstrap::run;
+#[cfg(feature = "desktop")]
+#[doc(hidden)]
+pub fn run_easytier_worker_if_requested() -> Option<i32> {
+    easytier::run_worker_if_requested()
+}
 #[cfg(not(feature = "desktop"))]
 pub fn run() {
     panic!("PortMate desktop runtime was built without the desktop feature");

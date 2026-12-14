@@ -211,7 +211,7 @@ fn sudo_arguments(program: &Path, args: &[String]) -> Vec<OsString> {
 }
 
 #[cfg(windows)]
-fn require_local_windows_path(path: &Path) -> Result<(), String> {
+pub(super) fn require_local_windows_path(path: &Path) -> Result<(), String> {
     use std::path::{Component, Prefix};
     if path.is_absolute()
         && matches!(path.components().next(), Some(Component::Prefix(prefix))

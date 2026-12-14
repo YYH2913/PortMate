@@ -16,7 +16,7 @@ try {
       if (mode === "browser") return;
       const config = { networkName: "PortMate", hostname: "", addressMode: "dhcp", virtualIpv4: "", peers: [], listeners: ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"], latencyFirst: false, mtu: 1360 };
       window.calls = [];
-      window.network = { config, componentReady: true, componentVersion: "2.6.4", status: { phase: "idle", pid: null, virtualIpv4: "", hostname: "", peers: [], logs: [], error: null } };
+      window.network = { config, componentReady: true, componentVersion: "2.6.4", elevationNeeded: true, status: { phase: "idle", pid: null, virtualIpv4: "", hostname: "", peers: [], logs: [], error: null, limitedStatus: false } };
       if (mode === "windows") window.network.npcap = { required: true, installed: false, phase: "missing", downloaded: 0, total: null, installerVersion: "1.90", downloadUrl: "https://npcap.com/dist/npcap-1.90.exe", licenseUrl: "https://github.com/nmap/npcap/blob/v1.90/LICENSE", error: null };
       window.__TAURI_INTERNALS__ = {
         transformCallback: () => 1, unregisterCallback() {},
@@ -31,12 +31,18 @@ try {
             window.network.npcap.phase = "downloading";
             window.network.npcap.total = 100;
             await new Promise(resolve => { window.finishNpcapDownload = resolve; });
+            window.finishNpcapDownload = null;
+            if (window.rejectNpcapVerification) {
+              window.network.npcap.phase = "failed";
+              throw { code: "npcap-verification", detail: "fixture signature mismatch" };
+            }
             window.network.npcap.phase = "downloaded";
             window.network.npcap.downloaded = 100;
             return structuredClone(window.network.npcap);
           }
           if (command === "cancel_npcap_download") {
-            window.network.npcap.phase = "failed";
+            // Simulate a cancellation arriving after the backend verified the
+            // download but before the frontend receives the response.
             window.finishNpcapDownload?.();
             return null;
           }
@@ -59,6 +65,7 @@ try {
             window.lastStart = args;
             if (window.failStart) throw { code: "component-missing", detail: "missing" };
             await new Promise(resolve => { window.startFinished = resolve; });
+            if (window.cancelAuthorization) throw { code: "authorization-cancelled", detail: "user cancelled" };
             window.network.config = args.config;
             window.network.status.phase = "starting";
             return structuredClone(window.network);
@@ -99,6 +106,7 @@ try {
   await page.waitForFunction(() => window.lastStart);
   assert.equal(await page.evaluate(() => window.calls.filter(command => command === "start_easy_tier").length), 1);
   assert.equal(await page.evaluate(() => window.lastStart.networkSecret), "test-only-password");
+  await dialog.getByRole("button", { name: "Waiting for system authorization…" }).waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await page.evaluate(() => document.body.dataset.closed), undefined, "busy start must not be dismissed");
   await page.evaluate(() => window.startFinished());
@@ -138,6 +146,26 @@ try {
   await dialog.getByLabel("Address mode", { exact: true }).selectOption("relay");
   await dialog.getByText(/Local applications cannot connect through a virtual IP/).waitFor();
   await page.close();
+
+  const cancelled = await pageFor();
+  const cancelledDialog = cancelled.getByRole("dialog");
+  const retry = cancelledDialog.getByRole("button", { name: "Connect network", exact: true });
+  const secret = cancelledDialog.getByLabel("Network secret", { exact: true });
+  await secret.fill("retry-test-fixture");
+  await cancelled.evaluate(() => { window.cancelAuthorization = true; });
+  await retry.click();
+  await cancelledDialog.getByRole("button", { name: "Waiting for system authorization…" }).waitFor();
+  await cancelled.waitForFunction(() => typeof window.startFinished === "function");
+  await cancelled.evaluate(() => { window.startFinished(); window.startFinished = null; });
+  await cancelledDialog.getByRole("alert").getByText(/Authorization was cancelled/).waitFor();
+  assert.equal(await secret.inputValue(), "retry-test-fixture");
+  assert(await retry.isEnabled());
+  await cancelled.evaluate(() => { window.cancelAuthorization = false; });
+  await retry.click();
+  await cancelled.waitForFunction(() => typeof window.startFinished === "function");
+  await cancelled.evaluate(() => window.startFinished());
+  await cancelledDialog.getByRole("button", { name: "Disconnect network", exact: true }).waitFor();
+  await cancelled.close();
 
   for (const viewport of [{ width: 560, height: 620 }, { width: 1100, height: 540 }]) {
     const compact = await pageFor("desktop", viewport);
@@ -179,13 +207,17 @@ try {
   await preview.close();
   const windows = await pageFor("windows");
   const win = windows.getByRole("dialog");
-  await win.getByRole("button", { name: "Set up Npcap", exact: true }).first().waitFor();
+  const setupButton = win.getByRole("button", { name: "Set up Npcap", exact: true });
+  await setupButton.waitFor();
   assert.equal(await windows.evaluate(() => window.calls.filter(command => command.includes("npcap")).length), 0, "mounting must not download or launch anything");
-  await win.getByRole("button", { name: "Set up Npcap", exact: true }).first().click();
+  // Npcap setup must be available even while the network draft is invalid.
+  await win.getByLabel("Network name", { exact: true }).fill("");
+  await setupButton.click();
   const setup = win.getByRole("region", { name: "Set up Npcap", exact: true });
-  const download = setup.getByRole("button", { name: "Download official Npcap 1.90…", exact: true });
+  const download = setup.getByRole("button", { name: "Download and install Npcap 1.90…", exact: true });
   const launch = setup.getByRole("button", { name: "Open interactive installer…", exact: true });
-  assert(await launch.isDisabled(), "installer must not launch before download verification");
+  const setupReady = () => windows.waitForFunction(() => document.querySelector(".npcap-controls .primary")?.disabled === false);
+  assert.equal(await launch.count(), 0, "installer must not be offered before download verification");
   assert((await setup.innerText()).includes("its terms treat downloading, installing or using as agreement"));
   assert(!(await setup.innerText()).includes("does not accept the license"));
   assert.equal(await setup.getByRole("link", { name: "Npcap EULA", exact: true }).getAttribute("href"), "https://github.com/nmap/npcap/blob/v1.90/LICENSE");
@@ -193,24 +225,44 @@ try {
   await windows.evaluate(() => { window.declineNpcapDownload = true; });
   await download.click();
   await windows.waitForFunction(() => window.calls.includes("download_npcap_installer"));
-  await download.waitFor({ state: "visible" });
-  await windows.waitForFunction(() => !document.querySelector('.npcap-controls button')?.disabled);
+  await setupReady();
   assert.equal(await windows.evaluate(() => window.calls.includes("launch_npcap_installer")), false, "declining download must not launch setup");
   await windows.evaluate(() => { window.declineNpcapDownload = false; });
+  await windows.evaluate(() => { window.rejectNpcapVerification = true; });
   await download.dblclick();
   await windows.waitForFunction(() => window.finishNpcapDownload);
   await setup.getByRole("progressbar", { name: "Npcap download progress" }).waitFor();
-  assert(await launch.isDisabled());
+  assert(await download.isDisabled(), "only one download may be pending");
+  assert.equal(await windows.evaluate(() => window.calls.filter(command => command === "download_npcap_installer").length), 2);
   await windows.evaluate(() => window.finishNpcapDownload());
-  await windows.waitForFunction(() => ![...document.querySelectorAll('.npcap-controls button')].find(button => button.textContent.includes('Open interactive'))?.disabled);
-  assert.equal(await windows.evaluate(() => window.calls.filter(command => command === "launch_npcap_installer").length), 0, "download completion must not launch setup automatically");
-  await windows.evaluate(() => { window.declineNpcapLaunch = true; });
-  await launch.click();
+  await win.getByRole("alert").getByText(/signature or publisher verification failed/).waitFor();
+  await setupReady();
+  assert.equal(await windows.evaluate(() => window.calls.includes("launch_npcap_installer")), false, "failed verification must not request launch");
+  await windows.evaluate(() => { window.rejectNpcapVerification = false; });
+  await download.click();
+  await setup.getByRole("button", { name: "Cancel", exact: true }).click();
+  await launch.waitFor();
+  await setupReady();
+  assert.equal(await windows.evaluate(() => window.calls.includes("launch_npcap_installer")), false, "late cancellation must not request launch");
+
+  // A fresh setup action advances directly to the native install confirmation
+  // and lets the user resume from the verified installer if they decline.
+  await windows.evaluate(() => {
+    Object.assign(window.network.npcap, { phase: "missing", downloaded: 0, total: null });
+    window.declineNpcapLaunch = true;
+  });
+  await download.click();
+  await windows.waitForFunction(() => window.finishNpcapDownload);
+  await windows.evaluate(() => window.finishNpcapDownload());
   await windows.waitForFunction(() => window.calls.filter(command => command === "launch_npcap_installer").length === 1);
-  await windows.waitForFunction(() => ![...document.querySelectorAll('.npcap-controls button')].find(button => button.textContent.includes('Open interactive'))?.disabled);
+  await launch.waitFor();
+  await setupReady();
+  assert.equal(await windows.evaluate(() => window.network.npcap.phase), "downloaded");
+  const downloadCount = await windows.evaluate(() => window.calls.filter(command => command === "download_npcap_installer").length);
   await windows.evaluate(() => { window.declineNpcapLaunch = false; });
   await launch.click();
   await setup.getByText(/Complete or cancel the official installer/).waitFor();
+  assert.equal(await windows.evaluate(() => window.calls.filter(command => command === "download_npcap_installer").length), downloadCount, "resuming must reuse the verified download");
   assert(await download.isDisabled());
   assert(await setup.getByRole("button", { name: "Recheck installation", exact: true }).isDisabled());
   assert.equal(await windows.evaluate(() => window.calls.includes("start_easy_tier")), false);
@@ -228,7 +280,7 @@ try {
   await winZh.getByRole("region", { name: "配置 Npcap", exact: true }).waitFor();
   await winZh.screenshot({ path: resolve("tmp/easytier-review/npcap-setup-windows-zh.png") });
   await winZh.close();
-  console.log("EasyTier UI passed: networking, privacy, compact layouts, upstream attribution and independently confirmed Npcap download/interactive setup. Npcap/UAC are mocked, never installed in CI.");
+  console.log("EasyTier UI passed: networking, privacy, compact layouts, attribution and separate Npcap download and launch confirmations in a single setup flow. Npcap and UAC were mocked.");
 } finally {
   await browser?.close();
   await server.close();

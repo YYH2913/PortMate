@@ -5,6 +5,13 @@ use super::*;
 mod setup;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(super) use windows::system_directory;
+
+#[cfg(windows)]
+pub(super) fn ensure_installed() -> Result<(), EasyTierError> {
+    windows::installed_packet().map(|_| ())
+}
 
 pub(super) const DOWNLOAD_URL: &str = "https://npcap.com/dist/npcap-1.90.exe";
 pub(super) const LICENSE_URL: &str = "https://github.com/nmap/npcap/blob/v1.90/LICENSE";
@@ -31,7 +38,7 @@ pub(super) struct NpcapRuntime {
 }
 
 impl NpcapRuntime {
-    pub(super) fn status(&self) -> NpcapStatus {
+    pub(super) fn status(&self, owner: &str) -> NpcapStatus {
         #[cfg(windows)]
         let (installed, state) = (
             windows::detected(),
@@ -40,19 +47,28 @@ impl NpcapRuntime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         #[cfg(not(windows))]
-        let installed = true;
+        let installed = {
+            let _ = owner;
+            true
+        };
+        #[cfg(windows)]
+        let installation_phase = if installed { "detected" } else { "missing" };
         NpcapStatus {
             required: cfg!(windows),
             installed,
             #[cfg(windows)]
-            phase: if state.phase.is_empty() {
-                if installed {
-                    "detected"
-                } else {
-                    "missing"
+            phase: match state.phase {
+                // Each workspace can only launch the download it owns.
+                "downloaded"
+                    if !state
+                        .installer
+                        .as_ref()
+                        .is_some_and(|installer| installer.owner == owner) =>
+                {
+                    installation_phase
                 }
-            } else {
-                state.phase
+                "" => installation_phase,
+                phase => phase,
             },
             #[cfg(not(windows))]
             phase: "not-required",
@@ -152,7 +168,7 @@ pub(crate) async fn recheck_npcap(
     ensure_idle(&runtime)?;
     #[cfg(windows)]
     windows::recheck(&runtime.npcap.state).await?;
-    Ok(runtime.npcap.status())
+    Ok(runtime.npcap.status(window.label()))
 }
 
 #[tauri::command]
@@ -254,7 +270,7 @@ pub(crate) async fn download_npcap_installer(
             return Err(failure("cancelled", "Workspace window closed"));
         }
         setup::download(&root(&state)?, window.label(), &runtime.npcap.state).await?;
-        Ok(runtime.npcap.status())
+        Ok(runtime.npcap.status(window.label()))
     }
 }
 
@@ -310,7 +326,7 @@ pub(crate) async fn launch_npcap_installer(
             }
             return Err(error);
         }
-        Ok(runtime.npcap.status())
+        Ok(runtime.npcap.status(window.label()))
     }
 }
 

@@ -164,6 +164,8 @@ async fn setup_is_owner_bound_and_installation_blocks_networking_and_app_updates
     let dependency = NpcapRuntime {
         state: Arc::clone(&shared),
     };
+    assert_eq!(dependency.status("main").phase, "downloaded");
+    assert_ne!(dependency.status("workspace-other").phase, "downloaded");
     dependency.cancel_owner("workspace-other");
     assert!(path.exists());
     dependency.cancel_owner("main");

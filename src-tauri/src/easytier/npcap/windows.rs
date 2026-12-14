@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStringExt;
 
 // Only the genuine system installation is considered. Never search PATH, the
 // working directory, a registry-supplied executable, or an app-local Packet.dll.
-fn system_directory() -> Result<PathBuf, EasyTierError> {
+pub(in crate::easytier) fn system_directory() -> Result<PathBuf, EasyTierError> {
     let mut buffer = vec![0_u16; 32_768];
     let size = unsafe {
         windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
@@ -23,7 +23,7 @@ fn system_directory() -> Result<PathBuf, EasyTierError> {
     )))
 }
 
-fn installed_packet() -> Result<PathBuf, EasyTierError> {
+pub(super) fn installed_packet() -> Result<PathBuf, EasyTierError> {
     let system = system_directory()?;
     let packet = system.join("Npcap").join("Packet.dll");
     let driver = system.join("drivers").join("npcap.sys");

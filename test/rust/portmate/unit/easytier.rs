@@ -110,7 +110,7 @@ async fn bundled_core_and_cli_run_without_an_external_installation() {
     let directory = bundled::prepare(root.path()).unwrap();
     assert!(!directory.join("Packet.dll").exists());
     #[cfg(windows)]
-    if !npcap::NpcapRuntime::default().status().installed {
+    if !npcap::NpcapRuntime::default().status("main").installed {
         assert!(
             matches!(npcap::prepare_run(root.path(), directory).await, Err(error) if error.code == "npcap-required")
         );
@@ -210,13 +210,14 @@ async fn real_easytier_configuration_rpc_and_cleanup() {
     let runtime = EasyTierRuntime::default();
     inner(&runtime).running = Some(Running {
         id: id.clone(),
-        child,
-        tree,
-        _files: files,
-        cli: cli.clone(),
-        rpc: rpc.clone(),
+        process: Process::Direct(Box::new(DirectRun {
+            core: CoreProcess { child, tree },
+            _files: files,
+            cli: cli.clone(),
+            rpc: rpc.clone(),
+            component: component.clone(),
+        })),
         started: Instant::now(),
-        component: component.clone(),
     });
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

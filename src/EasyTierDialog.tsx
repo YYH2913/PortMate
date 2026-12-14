@@ -22,8 +22,8 @@ export default function EasyTierDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [refreshError, setRefreshError] = useState("");
-  const [npcapBusy, setNpcapBusy] = useState("");
-  const npcapPending = useRef(false);
+  const [npcapBusy, setNpcapBusy] = useState<"" | "download" | "launch" | "recheck">("");
+  const npcapPending = useRef<{ cancelled: boolean } | null>(null);
   const mounted = useRef(true);
   const revision = useRef(0);
   const pending = useRef(false);
@@ -70,6 +70,8 @@ export default function EasyTierDialog({ onClose }: { onClose: () => void }) {
   const locked = Boolean(busy) || dependencyBusy || active || !desktop || !loaded.current;
   const draft: EasyTierConfig = { ...config, peers: easyTierEndpoints(peers), listeners: easyTierEndpoints(listeners) };
   const valid = easyTierConfigValid(draft);
+  const authorizesAdapter = config.addressMode !== "relay" && view?.elevationNeeded;
+  const startingText = t(authorizesAdapter ? "easytier-authorizing" : "easytier-starting");
 
   function patch(value: Partial<EasyTierConfig>) { setConfig(current => ({ ...current, ...value })); }
 
@@ -103,20 +105,49 @@ export default function EasyTierDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
-  async function npcAction(action: "download" | "launch" | "recheck") {
-    if (npcapPending.current || pending.current || !desktop || active || npc?.phase === "installing") return;
-    npcapPending.current = true;
+  async function npcAction(action: "setup" | "recheck") {
+    if (!npc?.required || locked || npcapPending.current || pending.current) return;
+    const operation = { cancelled: false };
+    npcapPending.current = operation;
     revision.current += 1;
-    setNpcapBusy(action); setError("");
+    setError("");
     try {
-      const next = await invokeBackend<NpcapStatus>(action === "download" ? "download_npcap_installer" : action === "launch" ? "launch_npcap_installer" : "recheck_npcap", {});
-      revision.current += 1;
+      let next: NpcapStatus;
+      if (action === "recheck") {
+        setNpcapBusy("recheck");
+        next = await invokeBackend<NpcapStatus>("recheck_npcap", {});
+      } else {
+        next = npc;
+        if (npc.phase !== "downloaded") {
+          setNpcapBusy("download");
+          next = await invokeBackend<NpcapStatus>("download_npcap_installer", {});
+          if (!mounted.current || operation.cancelled) return;
+        }
+        if (next.phase === "downloaded") {
+          // This command requests native confirmation again before opening the installer.
+          setNpcapBusy("launch");
+          next = await invokeBackend<NpcapStatus>("launch_npcap_installer", {});
+        }
+      }
       if (mounted.current) setView(current => current ? { ...current, npcap: next } : current);
     } catch (failure) {
       if (mounted.current && !(failure && typeof failure === "object" && "code" in failure && failure.code === "cancelled")) setError(errorMessage(failure));
     } finally {
-      npcapPending.current = false;
-      if (mounted.current) { setNpcapBusy(""); void refresh(); }
+      npcapPending.current = null;
+      if (mounted.current) {
+        revision.current += 1;
+        setNpcapBusy("");
+        void refresh();
+      }
+    }
+  }
+
+  async function cancelNpcapDownload() {
+    if (npcapPending.current) npcapPending.current.cancelled = true;
+    try {
+      await invokeBackend("cancel_npcap_download", {});
+    } catch (failure) {
+      if (mounted.current) setError(errorMessage(failure));
     }
   }
 
@@ -192,14 +223,15 @@ export default function EasyTierDialog({ onClose }: { onClose: () => void }) {
               <div className="easytier-two-fields"><label>MTU<input type="number" min={576} max={9000} step={1} value={config.mtu} onChange={event => patch({ mtu: Number(event.target.value) })} /></label><label className="easytier-checkbox"><input type="checkbox" checked={config.latencyFirst} onChange={event => patch({ latencyFirst: event.target.checked })} />{t("easytier-latency-first")}</label></div>
             </fieldset>
           </details>
-          <p className="easytier-permissions"><ShieldCheck size={15} />{config.addressMode === "relay" ? t("easytier-relay-note") : t("easytier-permission-note")}</p>
-          {needsNpcap && <p className="easytier-method-note">{t("npcap-required-note")} <button type="button" onClick={() => setPage("component")}>{t("npcap-setup")}</button></p>}
+          <p className="easytier-permissions"><ShieldCheck size={15} />{t(config.addressMode === "relay" ? "easytier-relay-note" : "easytier-permission-note")}</p>
+          {needsNpcap && <p className="easytier-method-note">{t("npcap-required-note")}</p>}
         </form>
         <section hidden={page !== "running"} id="easytier-running-panel" role="tabpanel" aria-labelledby="easytier-running-tab" className="easytier-running">
           <div className="easytier-section-heading"><h2>{t("easytier-my-node")}</h2><button type="button" disabled={!desktop || Boolean(busy)} aria-label={t("refresh")} onClick={() => void refresh()}><RefreshCw size={15} />{t("refresh")}</button></div>
           <div className="easytier-node-overview"><div className="easytier-peer-count"><Network size={21} /><strong>{view?.status.peers.length ?? 0}</strong><span>{t("easytier-nodes")}</span></div><dl><div><dt>{t("easytier-virtual-ip")}</dt><dd>{view?.status.virtualIpv4 || "—"}</dd></div><div><dt>{t("easytier-hostname")}</dt><dd>{view?.status.hostname || "—"}</dd></div></dl>{phase === "running" && !view?.status.error && <span className="easytier-node-mark active"><ShieldCheck size={20} />{t("easytier-encrypted")}</span>}</div>
           <div className="easytier-section-heading"><h2>{t("easytier-nodes")}</h2><button type="button" aria-expanded={logsOpen} onClick={() => setLogsOpen(value => !value)}>{t("easytier-logs")}</button></div>
-          <div className="easytier-table-wrap"><table className="easytier-peers"><thead><tr><th>{t("easytier-hostname")}</th><th>{t("easytier-virtual-ip")}</th><th>{t("easytier-route")}</th><th>{t("easytier-latency")}</th><th>{t("easytier-received")}</th><th>{t("easytier-sent")}</th></tr></thead><tbody>{view?.status.peers.length ? view.status.peers.map(peer => <tr key={peer.id}><td><strong>{peer.hostname || peer.id}</strong><small>{peer.protocol}</small></td><td><code>{peer.ipv4 || "—"}</code></td><td>{peer.route}</td><td>{peer.latency} ms</td><td>{peer.received}</td><td>{peer.sent}</td></tr>) : <tr><td colSpan={6} className="easytier-empty"><Network size={30} /><span>{t("easytier-no-peers")}</span></td></tr>}</tbody></table></div>
+          {view?.status.limitedStatus && <p className="easytier-permissions">{t("easytier-authorized-status")}</p>}
+          <div className="easytier-table-wrap"><table className="easytier-peers"><thead><tr><th>{t("easytier-hostname")}</th><th>{t("easytier-virtual-ip")}</th><th>{t("easytier-route")}</th><th>{t("easytier-latency")}</th><th>{t("easytier-received")}</th><th>{t("easytier-sent")}</th></tr></thead><tbody>{view?.status.peers.length ? view.status.peers.map(peer => <tr key={peer.id}><td><strong>{peer.hostname || peer.id}</strong><small>{peer.protocol}</small></td><td><code>{peer.ipv4 || "—"}</code></td><td>{peer.route || "—"}</td><td>{peer.latency ? `${peer.latency} ms` : "—"}</td><td>{peer.received || "—"}</td><td>{peer.sent || "—"}</td></tr>) : <tr><td colSpan={6} className="easytier-empty"><Network size={30} /><span>{t("easytier-no-peers")}</span></td></tr>}</tbody></table></div>
           {logsOpen && <label className="easytier-logs">{t("easytier-logs")}<pre tabIndex={0}>{view?.status.logs.join("\n") || t("easytier-no-logs")}</pre></label>}
         </section>
         {page === "component" && <section className="easytier-component-panel" aria-label={t("easytier-component")}>
@@ -217,10 +249,12 @@ export default function EasyTierDialog({ onClose }: { onClose: () => void }) {
             {npc.phase === "downloading" && <progress aria-label={t("npcap-download-progress")} value={npc.total ? npc.downloaded : undefined} max={npc.total || undefined} />}
             <p>{t("npcap-interactive-note")}</p>
             <div className="npcap-controls">
-              <button type="button" disabled={locked || npcapPending.current} onClick={() => void npcAction("download")}><Download size={14} />{t("npcap-download", [npc.installerVersion])}</button>
-              <button type="button" disabled={!desktop || Boolean(busy) || Boolean(npcapBusy) || npc.phase !== "downloaded" || active} onClick={() => void npcAction("launch")}><ExternalLink size={14} />{t("npcap-open-installer")}</button>
-              <button type="button" disabled={!desktop || Boolean(busy) || dependencyBusy || active} onClick={() => void npcAction("recheck")}><RefreshCw size={14} />{t("npcap-recheck")}</button>
-              {npc.phase === "downloading" && <button type="button" onClick={() => void invokeBackend("cancel_npcap_download", {}).catch(failure => setError(errorMessage(failure)))}>{t("cancel")}</button>}
+              <button type="button" className="primary" disabled={locked} onClick={() => void npcAction("setup")}>
+                {npc.phase === "downloaded" ? <ExternalLink size={14} /> : <Download size={14} />}
+                {npc.phase === "downloaded" ? t("npcap-open-installer") : t("npcap-download", [npc.installerVersion])}
+              </button>
+              <button type="button" disabled={locked} onClick={() => void npcAction("recheck")}><RefreshCw size={14} />{t("npcap-recheck")}</button>
+              {npc.phase === "downloading" && npcapBusy === "download" && <button type="button" onClick={() => void cancelNpcapDownload()}>{t("cancel")}</button>}
             </div>
             {(npc.error && !error) && <p role="alert">{errorMessage(npc.error)}</p>}
           </section>}
@@ -233,12 +267,9 @@ export default function EasyTierDialog({ onClose }: { onClose: () => void }) {
       <footer className="easytier-actions">
         <small title={t("easytier-lifetime")}>{t("easytier-managed-note")}</small><span />
         {!active && <button type="button" disabled={locked || !valid} onClick={() => void perform("save")}><Save size={14} />{t("save")}</button>}
-        {active ? <button type="button" disabled={Boolean(busy) || phase === "stopping"} onClick={() => void perform("disconnect")}><Square size={14} />{t("easytier-disconnect")}</button>
-          : <button type="button" className="primary" disabled={!desktop || !loaded.current || Boolean(busy) || dependencyBusy || !valid || (!needsNpcap && !easyTierSecretValid(secret))} onClick={() => {
-            if (!needsNpcap) void perform("connect");
-            else if (page !== "component") setPage("component");
-            else void npcAction(npc.phase === "downloaded" ? "launch" : "download");
-          }}><Play size={14} />{needsNpcap ? page !== "component" ? t("npcap-setup") : npc.phase === "downloaded" ? t("npcap-open-installer") : t("npcap-download", [npc.installerVersion]) : busy === "connect" ? t("easytier-starting") : t("easytier-connect")}</button>}
+        {active && <button type="button" disabled={Boolean(busy) || phase === "stopping"} onClick={() => void perform("disconnect")}><Square size={14} />{t("easytier-disconnect")}</button>}
+        {!active && needsNpcap && page !== "component" && <button type="button" className="primary" disabled={locked} onClick={() => setPage("component")}><Settings2 size={14} />{t("npcap-setup")}</button>}
+        {!active && !needsNpcap && <button type="button" className="primary" disabled={locked || !valid || !easyTierSecretValid(secret)} onClick={() => void perform("connect")}><Play size={14} />{busy === "connect" ? startingText : t("easytier-connect")}</button>}
         <button type="button" disabled={Boolean(busy || npcapBusy)} onClick={onClose}>{t("close")}</button>
       </footer>
     </section>
@@ -261,6 +292,8 @@ function errorMessage(error: unknown): string {
     "invalid-address": "easytier-error-address", "invalid-config": "easytier-error-config", "component-missing": "easytier-component-missing",
     "version-mismatch": "easytier-error-version",
     "already-running": "easytier-error-running", busy: "easytier-error-busy",
+    "authorization-cancelled": "easytier-authorization-cancelled",
+    "authorization-unavailable": "easytier-authorization-unavailable",
     "npcap-conflict": "npcap-conflict-error", "npcap-required": "npcap-required-note", "npcap-verification": "npcap-verification-error",
     "npcap-download": "npcap-download-error", "npcap-setup": "npcap-setup-error", "npcap-installing": "npcap-phase-installing",
   };

@@ -26,6 +26,7 @@ export type EasyTierView = {
   config: EasyTierConfig;
   componentReady: boolean;
   componentVersion: string;
+  elevationNeeded: boolean;
   npcap?: NpcapStatus;
   status: {
     phase: "idle" | "starting" | "running" | "stopping" | "failed";
@@ -35,6 +36,7 @@ export type EasyTierView = {
     peers: EasyTierPeer[];
     logs: string[];
     error: EasyTierError | null;
+    limitedStatus: boolean;
   };
 };
 

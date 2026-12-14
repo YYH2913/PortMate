@@ -1,6 +1,6 @@
 [package]
 name = "portmate"
-version = "0.1.18"
+version = "0.1.19"
 description = "MCP-ready serial and SSH co-debugging assistant"
 edition.workspace = true
 license.workspace = true
@@ -88,11 +88,17 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
   "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Pipes",
+  "Win32_System_Registry",
   "Win32_System_Threading",
   "Win32_System_SystemInformation",
   "Win32_System_JobObjects",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
