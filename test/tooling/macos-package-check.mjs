@@ -118,7 +118,7 @@ try {
 } finally {
   if (mounted) {
     try {
-      run("hdiutil", ["detach", mountPoint]);
+      await detachMacDmg(mountPoint);
     } catch (error) {
       failure ??= error;
     }
@@ -211,6 +211,30 @@ function macCategory(category) {
   const value = categories[category];
   if (!value) throw new Error(`Unsupported macOS bundle category for verification: ${category}`);
   return value;
+}
+
+async function detachMacDmg(path) {
+  const deadline = Date.now() + 10_000;
+  let lastOutput = "";
+  while (true) {
+    const result = spawnSync("hdiutil", ["detach", path], {
+      cwd: projectRoot,
+      env: packageEnvironment,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    if (result.error) throw result.error;
+    if (result.status === 0 && !result.signal) {
+      if (result.stdout) process.stdout.write(result.stdout);
+      if (result.stderr) process.stderr.write(result.stderr);
+      return;
+    }
+    lastOutput = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+    if (!/Resource busy/i.test(lastOutput) || Date.now() >= deadline) {
+      throw new Error(`hdiutil detach failed with exit code ${result.status ?? result.signal ?? 1}${lastOutput ? `: ${lastOutput}` : ""}`);
+    }
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 250));
+  }
 }
 
 function readCommandOutput(command, args) {
