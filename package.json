@@ -2,7 +2,7 @@
   "name": "portmate",
   "private": true,
   "packageManager": "npm@12.0.2",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "type": "module",
   "engines": {
     "node": ">=24.20.0"
@@ -150,7 +150,7 @@
     "@types/react-dom": "^19.2.7",
     "@types/slip": "^1.0.0",
     "@vitejs/plugin-react": "^6.1.1",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.1",
     "playwright-core": "^1.63.0",
     "typescript": "^7.0.2",
     "undici": "8.12.4",

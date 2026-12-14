@@ -29,27 +29,37 @@ export default function TransferList({
   useEffect(() => {
     const now = Date.now();
     const completedIds = new Set<string>();
-    const timers = transfers
-      .filter((task) => task.status === "completed" && !dismissedTransferIds.has(task.id))
-      .map((task) => {
-        completedIds.add(task.id);
-        const completedDeadline = completedTransferDismissDeadline(task.finishedAt, now);
-        const existingDeadline = dismissDeadlines.current.get(task.id);
-        const deadline = existingDeadline === undefined
-          ? completedDeadline
-          : Math.min(existingDeadline, completedDeadline);
-        dismissDeadlines.current.set(task.id, deadline);
-        return window.setTimeout(() => {
-          onDismiss(task.id);
-        }, Math.max(0, deadline - Date.now()));
-      });
+    for (const task of transfers) {
+      if (task.status !== "completed" || dismissedTransferIds.has(task.id)) continue;
+      completedIds.add(task.id);
+      if (!dismissDeadlines.current.has(task.id)) {
+        dismissDeadlines.current.set(task.id, completedTransferDismissDeadline(task.finishedAt, now));
+      }
+    }
     for (const id of dismissDeadlines.current.keys()) {
-      if (dismissedTransferIds.has(id)
-        || (!completedIds.has(id) && !transfers.some((task) => task.id === id && task.status === "completed"))) {
+      if (dismissedTransferIds.has(id) || !completedIds.has(id)) {
         dismissDeadlines.current.delete(id);
       }
     }
-    return () => timers.forEach((timer) => window.clearTimeout(timer));
+
+    let nextDeadline = Number.POSITIVE_INFINITY;
+    for (const deadline of dismissDeadlines.current.values()) {
+      nextDeadline = Math.min(nextDeadline, deadline);
+    }
+    if (!Number.isFinite(nextDeadline)) return;
+
+    const timer = window.setTimeout(() => {
+      const expiredIds: string[] = [];
+      const currentTime = Date.now();
+      for (const [id, deadline] of dismissDeadlines.current) {
+        if (deadline <= currentTime) {
+          dismissDeadlines.current.delete(id);
+          expiredIds.push(id);
+        }
+      }
+      expiredIds.forEach(onDismiss);
+    }, Math.max(0, nextDeadline - Date.now()));
+    return () => window.clearTimeout(timer);
   }, [dismissedTransferIds, onDismiss, transfers]);
 
   const visibleTransfers = transfers.filter((task) => !dismissedTransferIds.has(task.id));

@@ -45,3 +45,20 @@ export function mergeTransfers(current: TransferTask[], saved: TransferTask) {
   if (index < 0) return [...current, saved];
   return current.map((task, itemIndex) => itemIndex === index ? newerTransferSnapshot(task, saved) : task);
 }
+
+export function mergeTransferBatch(current: TransferTask[], saved: readonly TransferTask[]) {
+  if (!saved.length) return current;
+  const next = current.slice();
+  const indexes = new Map<string, number>();
+  next.forEach((task, index) => indexes.set(task.id, index));
+  for (const task of saved) {
+    const index = indexes.get(task.id);
+    if (index === undefined) {
+      indexes.set(task.id, next.length);
+      next.push(task);
+    } else {
+      next[index] = newerTransferSnapshot(next[index], task);
+    }
+  }
+  return next;
+}

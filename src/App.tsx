@@ -71,7 +71,7 @@ import { waitForChildWindowReady } from "./child-window-launch";
 import { formatPortableVaultError } from "./portable-vault-error";
 import {
   COMMAND_HISTORY_STORAGE_KEY,
-  commandHistoryCommands,
+  commandHistoryBySessionLookup,
   commandHistoryEntriesEqual,
   commandHistorySnapshot,
   MAX_COMMAND_HISTORY_LIMIT,
@@ -88,7 +88,7 @@ import { recordCommandSubmission } from "./command-submission";
 import type { CommandSubmitHandler, CommandSubmissionSource } from "./command-submission";
 import { emptyTerminalCommandLineTracker, trackTerminalCommandInput } from "./terminal-command-line-tracker";
 import type { TerminalCommandLineTrackerState } from "./terminal-command-line-tracker";
-import { mergeTransfers } from "./transfer-state";
+import { mergeTransferBatch, mergeTransfers } from "./transfer-state";
 import { addDismissedTransferId } from "./transfer-visibility";
 import { hostKeyProfileSnapshotMatches } from "./host-key-profile-state";
 import { KeyedRequestGate } from "./keyed-request-gate";
@@ -114,6 +114,7 @@ import { startupCredentialsReady } from "./startup-connection-state";
 import { BackgroundConnectionQueue } from "./background-connection-queue";
 import { reconcileSessionSummaries } from "./session-summary-identity";
 import { reconcileSessionEventUpdates } from "./session-event-updates";
+import { createSessionLogCacheBudget, removeSessionLogCacheEntry, updateSessionLogCache } from "./session-log-cache";
 import type { QuickCommand } from "./quick-command-state";
 import LanguageSelector from "./LanguageSelector";
 import { normalizeSerialConnectionSettings } from "./serial-connection-settings";
@@ -211,6 +212,8 @@ const WORKSPACE_WINDOW_HEIGHT = 820;
 const WORKSPACE_WINDOW_MIN_WIDTH = 1100;
 const WORKSPACE_WINDOW_MIN_HEIGHT = 720;
 const MAX_CLOSED_WORKSPACE_VIEWS = 32;
+const CLOSED_WORKSPACE_VIEWS_STORAGE_KEY = "portmate.closedWorkspaceViews.v1";
+const MAX_PENDING_SESSION_EVENT_UPDATES = 8_192;
 const MAX_RESOLVED_MCP_APPROVAL_IDS = 256;
 const COMMAND_HISTORY_UPDATED_EVENT = "portmate-command-history-updated";
 type PendingCommandHistoryClear = { latestSnapshot?: CommandHistorySnapshot };
@@ -391,9 +394,11 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
   const [screenLock, setScreenLock] = useState<ScreenLockState>(() => loadInitialScreenLockState(terminalPrefs.requireMasterPassword));
   const [sessions, setSessionsState] = useState<SessionSummary[]>(emptySessions);
   const sessionsRef = useRef<SessionSummary[]>(sessions);
-  const [logs, setLogs] = useState<Record<string, SessionEvent[]>>(emptyLogs);
+  const [logs, setLogsState] = useState<Record<string, SessionEvent[]>>(emptyLogs);
+  const sessionLogCacheBudgetRef = useRef(createSessionLogCacheBudget());
   const pendingSessionEventUpdatesRef = useRef(new Map<string, SessionEvent>());
   const sessionEventUpdateFrameRef = useRef<number | null>(null);
+  const sessionEventUpdateTimerRef = useRef<number | null>(null);
   const [transfers, setTransfers] = useState<TransferTask[]>(emptyTransfers);
   const [dismissedTransferIds, setDismissedTransferIds] = useState<ReadonlySet<string>>(() => new Set());
   const [audit, setAudit] = useState<AuditRecord[]>(emptyAudit);
@@ -480,12 +485,14 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
   const commandHistoryPersistedSettingsRef = useRef<{ enabled: boolean; limit: number; retentionDays: number } | null>(null);
   commandHistoryPolicyRef.current = commandHistoryPolicy;
   commandHistoryEnabledRef.current = terminalPrefs.historyEnabled;
-  const commandHistorySessionIds = sessions.map((session) => session.profile.id);
-  const commandHistorySessionKey = commandHistorySessionIds.join("\u0000");
-  const commandHistoryBySession = useMemo(() => Object.fromEntries(commandHistorySessionIds.map((sessionId) => [
-    sessionId,
-    commandHistoryCommands(commandHistoryEntries, sessionId),
-  ])), [commandHistoryEntries, commandHistorySessionKey]);
+  const commandHistorySessionIds = useMemo(
+    () => sessions.map((session) => session.profile.id),
+    [sessions],
+  );
+  const commandHistoryBySession = useMemo(
+    () => commandHistoryBySessionLookup(commandHistoryEntries, commandHistorySessionIds),
+    [commandHistoryEntries, commandHistorySessionIds],
+  );
   const [quickCommands, setQuickCommands] = useState<QuickCommand[]>(() => (
     normalizeQuickCommandLibrary(loadLocalValue<unknown>(QUICK_COMMAND_STORAGE_KEY, null)).items
   ));
@@ -526,7 +533,9 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
   const [workspaceGroupMove, setWorkspaceGroupMove] = useState<WorkspaceGroupMoveRequest>(null);
   const [workspaceViewRename, setWorkspaceViewRename] = useState<WorkspaceViewRenameRequest>(null);
   const [workspaceViewContextMenu, setWorkspaceViewContextMenu] = useState<WorkspaceViewContextMenuState>(null);
-  const [closedWorkspaceViews, setClosedWorkspaceViewsState] = useState<ClosedWorkspaceView[]>([]);
+  const [closedWorkspaceViews, setClosedWorkspaceViewsState] = useState<ClosedWorkspaceView[]>(() => (
+    workspaceStorageKey ? loadClosedWorkspaceViews() : []
+  ));
   const closedWorkspaceViewsRef = useRef<ClosedWorkspaceView[]>(closedWorkspaceViews);
   const [workspaceKeymap, setWorkspaceKeymap] = useState<WorkspaceKeymap>(() => (
     normalizeWorkspaceKeymap(loadLocalValue<unknown>(
@@ -718,12 +727,61 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
   const terminalPaneOnSplitRatioChange = useStableEvent((splitId: string, ratio: number) => {
     setWorkspaceRoot((current) => updateWorkspaceSplitRatio(current, splitId, ratio));
   });
+  // The Stronghold manager can contain many profile identities. Keep its
+  // callback props stable so terminal byte/history events do not rerender the
+  // whole manager while its dialog is open.
+  const keyManagerOnHostKeyMutationStart = useStableEvent(beginHostKeyMutation);
+  const keyManagerOnChange = useStableEvent(commitHostKeyMutation);
+  const keyManagerOnHostKeyMutationFinish = useStableEvent(finishHostKeyMutation);
+  const keyManagerOnProfileMutationStart = useStableEvent(beginKeyManagerProfileMutation);
+  const keyManagerOnProfileChange = useStableEvent(commitKeyManagerProfileMutation);
+  const keyManagerOnProfileMutationCurrent = useStableEvent(isKeyManagerProfileMutationCurrent);
+  const keyManagerOnProfileMutationFinish = useStableEvent(finishKeyManagerProfileMutation);
+  const keyManagerOnCredentialOperationStart = useStableEvent(beginKeyManagerCredentialOperation);
+  const keyManagerOnCredentialOperationFinish = useStableEvent(finishKeyManagerCredentialOperation);
+  const keyManagerOnClose = useStableEvent(() => setUtilityDialog(null));
+  // Terminal event/history updates rerender App frequently. Keep the Bridge
+  // dialog's props stable so unrelated terminal output does not rerender it.
+  const mcpOnGrantMutationStart = useStableEvent(beginGrantMutation);
+  const mcpOnGrantChange = useStableEvent(commitGrantMutation);
+  const mcpOnGrantMutationFinish = useStableEvent(finishGrantMutation);
+  const mcpOnAuditChange = useStableEvent(updateAudit);
+  const mcpOnClose = useStableEvent(() => {
+    setUtilityDialog(null);
+    setMcpInitialTab("grants");
+  });
   useWorkspacePointerDrag({
     onDockDragChange: setDraggedWorkspacePanel,
     onDockDrop: moveWorkspacePanelAtAnchor,
     onViewDrop: terminalPaneOnMoveViewDrop,
     onSplitDrop: terminalPaneOnSplitViewDrop,
   });
+
+  function updateCachedSessionLog(sessionId: string, update: (current: SessionEvent[]) => SessionEvent[]) {
+    const budget = sessionLogCacheBudgetRef.current;
+    const root = workspaceRootRef.current;
+    const pinnedSessionIds = new Set(workspacePaneLeaves(root).map((pane) => workspacePaneActiveView(pane).sessionId));
+    if (activeIdRef.current) pinnedSessionIds.add(activeIdRef.current);
+    const result = updateSessionLogCache(
+      sessionId,
+      update(budget.logs[sessionId] ?? []),
+      pinnedSessionIds,
+      budget,
+    );
+    for (const cachedSessionId of [...result.removedSessionIds, ...result.trimmedSessionIds]) {
+      if (cachedSessionId !== sessionId) delete logSignatureRef.current[cachedSessionId];
+    }
+    logSignatureRef.current[sessionId] = logSignature(result.logs[sessionId] ?? []);
+    // Keep the cache and React state in lockstep without mutating budget refs
+    // inside a functional state updater that StrictMode may replay.
+    setLogsState(() => budget.logs);
+  }
+
+  function touchCachedSessionLog(sessionId: string) {
+    const recency = sessionLogCacheBudgetRef.current.recency;
+    recency.delete(sessionId);
+    recency.set(sessionId, true);
+  }
 
   function setWorkspaceRoot(update: SetStateAction<WorkspaceNode | null>) {
     const next = typeof update === "function" ? update(workspaceRootRef.current) : update;
@@ -851,30 +909,63 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
   }
 
   function flushSessionEventUpdates() {
+    const frame = sessionEventUpdateFrameRef.current;
+    if (frame !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(frame);
+    }
     sessionEventUpdateFrameRef.current = null;
+    if (sessionEventUpdateTimerRef.current !== null) {
+      window.clearTimeout(sessionEventUpdateTimerRef.current);
+      sessionEventUpdateTimerRef.current = null;
+    }
     const pending = [...pendingSessionEventUpdatesRef.current.values()];
     pendingSessionEventUpdatesRef.current.clear();
     if (!pending.length) return;
     // Metadata hydration is secondary to the live xterm path. Keep the
-    // replacement work interruptible so keyboard input remains responsive
-    // while a busy transport finishes its log shards.
-    startTransition(() => setLogs((current) => {
-      const { logs: next, changedSessions } = reconcileSessionEventUpdates(current, pending);
-      for (const sessionId of changedSessions) {
-        logSignatureRef.current[sessionId] = logSignature(next[sessionId] ?? []);
+    // React render interruptible while applying each changed session once to
+    // the canonical bounded cache.
+    const budget = sessionLogCacheBudgetRef.current;
+    const reconciled = reconcileSessionEventUpdates(budget.logs, pending);
+    const root = workspaceRootRef.current;
+    const pinnedSessionIds = new Set(workspacePaneLeaves(root).map((pane) => workspacePaneActiveView(pane).sessionId));
+    if (activeIdRef.current) pinnedSessionIds.add(activeIdRef.current);
+    for (const sessionId of reconciled.changedSessions) {
+      const result = updateSessionLogCache(
+        sessionId,
+        reconciled.logs[sessionId] ?? [],
+        pinnedSessionIds,
+        budget,
+      );
+      for (const cachedSessionId of [...result.removedSessionIds, ...result.trimmedSessionIds]) {
+        if (cachedSessionId !== sessionId) delete logSignatureRef.current[cachedSessionId];
       }
-      return next;
-    }));
+      logSignatureRef.current[sessionId] = logSignature(budget.logs[sessionId] ?? []);
+    }
+    startTransition(() => setLogsState(() => budget.logs));
   }
 
   function queueSessionEventUpdate(updated: SessionEvent) {
+    const pending = pendingSessionEventUpdatesRef.current;
     const key = `${updated.sessionId}\u0000${updated.id}`;
-    pendingSessionEventUpdatesRef.current.set(key, updated);
-    if (sessionEventUpdateFrameRef.current !== null) return;
-    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-      sessionEventUpdateFrameRef.current = window.requestAnimationFrame(flushSessionEventUpdates);
-    } else {
-      sessionEventUpdateFrameRef.current = window.setTimeout(flushSessionEventUpdates, 0);
+    pending.set(key, updated);
+    while (pending.size > MAX_PENDING_SESSION_EVENT_UPDATES) {
+      const oldestKey = pending.keys().next().value;
+      if (typeof oldestKey !== "string") break;
+      const oldest = pending.get(oldestKey);
+      pending.delete(oldestKey);
+      if (oldest) delete logSignatureRef.current[oldest.sessionId];
+    }
+    if (sessionEventUpdateFrameRef.current === null) {
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        sessionEventUpdateFrameRef.current = window.requestAnimationFrame(flushSessionEventUpdates);
+      } else {
+        sessionEventUpdateFrameRef.current = window.setTimeout(flushSessionEventUpdates, 0);
+      }
+    }
+    // requestAnimationFrame is heavily throttled in background windows. Keep
+    // metadata reconciliation moving even while this WebView is not visible.
+    if (sessionEventUpdateTimerRef.current === null) {
+      sessionEventUpdateTimerRef.current = window.setTimeout(flushSessionEventUpdates, 100);
     }
   }
 
@@ -1460,6 +1551,11 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
   }, [workspaceStorageKey, workspaceRoot, activePaneId, activeId, tabColors]);
 
   useEffect(() => {
+    if (!workspaceStorageKey) return;
+    saveLocalValue(CLOSED_WORKSPACE_VIEWS_STORAGE_KEY, closedWorkspaceViews.slice(-MAX_CLOSED_WORKSPACE_VIEWS));
+  }, [workspaceStorageKey, closedWorkspaceViews]);
+
+  useEffect(() => {
     if (zoomedPaneId && !findWorkspacePane(workspaceRoot, zoomedPaneId)) setZoomedPaneId("");
   }, [workspaceRoot, zoomedPaneId]);
 
@@ -1672,6 +1768,10 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
         }
         sessionEventUpdateFrameRef.current = null;
       }
+      if (sessionEventUpdateTimerRef.current !== null) {
+        window.clearTimeout(sessionEventUpdateTimerRef.current);
+        sessionEventUpdateTimerRef.current = null;
+      }
       pendingSessionEventUpdatesRef.current.clear();
       for (const stopListening of unlisten) stopListening();
       unlisten.clear();
@@ -1823,18 +1923,26 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
     if (!isBackendAvailable()) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    void listen<TransferTask>("portmate-transfer-task", (event) => {
+    const unlistenSingle = listen<TransferTask>("portmate-transfer-task", (event) => {
       if (disposed) return;
       updateTransfers((current) => mergeTransfers(current, event.payload));
-    })
-      .then((nextUnlisten) => {
+    });
+    const unlistenBatch = listen<TransferTask[]>("portmate-transfer-tasks", (event) => {
+      if (disposed) return;
+      updateTransfers((current) => mergeTransferBatch(current, event.payload));
+    });
+    void Promise.all([unlistenSingle, unlistenBatch])
+      .then((unlisteners) => {
         if (disposed) {
-          nextUnlisten();
+          unlisteners.forEach((stop) => stop());
           return;
         }
-        unlisten = nextUnlisten;
+        unlisten = () => unlisteners.forEach((stop) => stop());
       })
-      .catch(() => {});
+      .catch(() => {
+        void unlistenSingle.then((stop) => stop()).catch(() => {});
+        void unlistenBatch.then((stop) => stop()).catch(() => {});
+      });
 
     return () => {
       disposed = true;
@@ -1993,7 +2101,6 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
     const token = gate.replace("summaries");
     const supplementalHydration = Promise.all([
       hydrateStartupValue("transfers", () => readStartupValue("list_transfers", emptyTransfers), setTransfers, true),
-      hydrateStartupValue("audit", () => readStartupValue("list_mcp_audit", emptyAudit), setAudit, true),
       hydrateStartupValue("grants", () => readStartupValue("list_mcp_grants", emptyGrants), setGrants, true),
       hydrateStartupValue("host-keys", () => readStartupValue("list_host_keys", emptyHostKeys), setHostKeys, true),
       hydrateStartupValue("one-keys", () => readStartupValue("list_one_keys", []), setOneKeys, true),
@@ -2093,6 +2200,7 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
 
   async function refreshActiveLog(sessionId: string, limit = 600) {
     if (!sessionsRef.current.some((session) => session.profile.id === sessionId)) return;
+    touchCachedSessionLog(sessionId);
     const gate = activeLogRefreshGateRef.current;
     const token = gate.begin(sessionId);
     if (token === null) return;
@@ -2101,11 +2209,10 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
       if (!gate.isCurrent(sessionId, token)) return;
       const signature = logSignature(nextLog);
       if (logSignatureRef.current[sessionId] === signature) return;
-      logSignatureRef.current[sessionId] = signature;
       // Persisted log hydration is secondary to the xterm live path. Keeping
       // it in a transition prevents a 600-event snapshot from delaying input.
       startTransition(() => {
-        setLogs((current) => ({ ...current, [sessionId]: nextLog }));
+        updateCachedSessionLog(sessionId, () => nextLog);
       });
     } catch {
       // Polling failures retain the last valid log snapshot.
@@ -2116,8 +2223,7 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
 
   function replaceSessionLog(sessionId: string, nextLog: SessionEvent[]) {
     activeLogRefreshGateRef.current.invalidate(sessionId);
-    logSignatureRef.current[sessionId] = logSignature(nextLog);
-    setLogs((current) => ({ ...current, [sessionId]: nextLog }));
+    updateCachedSessionLog(sessionId, () => nextLog);
   }
 
   async function refreshSessionSummaries() {
@@ -2775,6 +2881,7 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
       return next;
     });
     activeLogRefreshGateRef.current.invalidate(profileId);
+    sessionLogCacheBudgetRef.current.recency.delete(profileId);
     delete logSignatureRef.current[profileId];
     sessionsSignatureRef.current = "";
   }
@@ -2812,9 +2919,11 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
     updateOneKeys(response.oneKeys);
     updateHostKeys(response.hostKeys);
     updateGrants(response.grants);
-    setLogs((current) => Object.fromEntries(
-      Object.entries(current).filter(([sessionId]) => sessionId !== profileId),
-    ));
+    const remainingLogs = removeSessionLogCacheEntry(
+      profileId,
+      sessionLogCacheBudgetRef.current,
+    );
+    setLogsState(() => remainingLogs);
     updateTransfers((current) => current.filter((transfer) => transfer.sessionId !== profileId));
     setMcpApprovals((current) => current.filter((approval) => approval.sessionId !== profileId));
     setClosedWorkspaceViews((current) => current.filter((closed) => closed.view.sessionId !== profileId));
@@ -4439,7 +4548,7 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
         const event = createLocalSystemEvent(session.profile, text);
         event.direction = "outbound";
         event.stream = "stdout";
-        setLogs((current) => ({ ...current, [sessionId]: [...(current[sessionId] ?? []), event] }));
+        updateCachedSessionLog(sessionId, (current) => [...current, event]);
       }
     } catch (error) {
       if (!terminalInputIsCurrent(sessionId, inputEpoch)) return;
@@ -4447,10 +4556,10 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
       session ??= sessionsRef.current.find((item) => item.profile.id === sessionId);
       if (session) {
         const failedSession = session;
-        setLogs((current) => ({
+        updateCachedSessionLog(sessionId, (current) => [
           ...current,
-          [sessionId]: [...(current[sessionId] ?? []), createLocalSystemEvent(failedSession.profile, `PortMate: send failed: ${formatError(error)}`)],
-        }));
+          createLocalSystemEvent(failedSession.profile, `PortMate: send failed: ${formatError(error)}`),
+        ]);
       }
       throw error;
     }
@@ -4505,14 +4614,14 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
         const event = createLocalSystemEvent(session.profile, formatHexBytes(bytes));
         event.direction = "outbound";
         event.stream = "stdout";
-        setLogs((current) => ({ ...current, [sessionId]: [...(current[sessionId] ?? []), event] }));
+        updateCachedSessionLog(sessionId, (current) => [...current, event]);
       }
     } catch (error) {
       if (!terminalInputIsCurrent(sessionId, inputEpoch)) return;
-      setLogs((current) => ({
+      updateCachedSessionLog(sessionId, (current) => [
         ...current,
-        [sessionId]: [...(current[sessionId] ?? []), createLocalSystemEvent(session.profile, `PortMate: send failed: ${formatError(error)}`)],
-      }));
+        createLocalSystemEvent(session.profile, `PortMate: send failed: ${formatError(error)}`),
+      ]);
       throw error;
     }
   }
@@ -5023,6 +5132,7 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
             transfers={transfers}
             dismissedTransferIds={dismissedTransferIds}
             onTransfer={(task) => updateTransfers((current) => mergeTransfers(current, task))}
+            onTransfers={(tasks) => updateTransfers((current) => mergeTransferBatch(current, tasks))}
             onDismissTransfer={dismissTransfer}
             onNotice={setNotice}
           />
@@ -5834,19 +5944,19 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
             hostKeys={hostKeys}
             sessions={sessions}
             prepareProfile={prepareSessionProfile}
-            onHostKeyMutationStart={beginHostKeyMutation}
-            onChange={commitHostKeyMutation}
-            onHostKeyMutationFinish={finishHostKeyMutation}
-            onProfileMutationStart={beginKeyManagerProfileMutation}
-            onProfileChange={commitKeyManagerProfileMutation}
-            onProfileMutationCurrent={isKeyManagerProfileMutationCurrent}
-            onProfileMutationFinish={finishKeyManagerProfileMutation}
+            onHostKeyMutationStart={keyManagerOnHostKeyMutationStart}
+            onChange={keyManagerOnChange}
+            onHostKeyMutationFinish={keyManagerOnHostKeyMutationFinish}
+            onProfileMutationStart={keyManagerOnProfileMutationStart}
+            onProfileChange={keyManagerOnProfileChange}
+            onProfileMutationCurrent={keyManagerOnProfileMutationCurrent}
+            onProfileMutationFinish={keyManagerOnProfileMutationFinish}
             credentialOperationBusy={keyManagerCredentialOperationToken !== null}
             credentialSyncRevision={keyManagerCredentialSyncRevision}
-            onCredentialOperationStart={beginKeyManagerCredentialOperation}
-            onCredentialOperationFinish={finishKeyManagerCredentialOperation}
+            onCredentialOperationStart={keyManagerOnCredentialOperationStart}
+            onCredentialOperationFinish={keyManagerOnCredentialOperationFinish}
             onPortableVaultStatusChange={setPortableVaultStatus}
-            onClose={() => setUtilityDialog(null)}
+            onClose={keyManagerOnClose}
           />
         </Suspense>
       )}
@@ -5857,11 +5967,11 @@ export default function App({ workspaceWindowId }: { workspaceWindowId?: string 
             grants={grants}
             audit={audit}
             sessions={sessions}
-            onClose={() => { setUtilityDialog(null); setMcpInitialTab("grants"); }}
-            onGrantMutationStart={beginGrantMutation}
-            onGrantChange={commitGrantMutation}
-            onGrantMutationFinish={finishGrantMutation}
-            onAuditChange={updateAudit}
+            onClose={mcpOnClose}
+            onGrantMutationStart={mcpOnGrantMutationStart}
+            onGrantChange={mcpOnGrantChange}
+            onGrantMutationFinish={mcpOnGrantMutationFinish}
+            onAuditChange={mcpOnAuditChange}
           />
         </Suspense>
       )}
@@ -7347,7 +7457,7 @@ function createSessionDraft(): SessionProfile {
       term: "xterm-256color",
       rows: 32,
       cols: 120,
-      scrollback: 200000,
+      scrollback: 20000,
       fontFamily: DEFAULT_TERMINAL_FONT_FAMILY,
       fontSize: 13,
       theme: "portmate-dark",
@@ -7809,6 +7919,52 @@ async function openDetachedPaneWindow(
     minHeight: 400,
   }), t("detached-window-creation-timed-out"));
   return { close: () => child.destroy() };
+}
+
+function loadClosedWorkspaceViews(): ClosedWorkspaceView[] {
+  const stored = loadLocalValue<unknown>(CLOSED_WORKSPACE_VIEWS_STORAGE_KEY, []);
+  if (!Array.isArray(stored)) return [];
+  const normalized: ClosedWorkspaceView[] = [];
+  for (const entry of stored.slice(-MAX_CLOSED_WORKSPACE_VIEWS)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const source = entry as Record<string, unknown>;
+    const rawView = source.view;
+    if (!rawView || typeof rawView !== "object" || Array.isArray(rawView)) continue;
+    const view = rawView as Record<string, unknown>;
+    const id = typeof view.id === "string" ? view.id.trim() : "";
+    const sessionId = typeof view.sessionId === "string" ? view.sessionId.trim() : "";
+    if (!id || !sessionId || id.length > 128 || sessionId.length > 256
+      || /[\u0000-\u001f\u007f]/u.test(id + sessionId)) continue;
+    const pane = sanitizeWorkspaceSnapshot({
+      version: 4,
+      root: {
+        kind: "pane",
+        id: "closed-history-pane",
+        activeViewId: id,
+        views: [{
+          id,
+          sessionId,
+          title: typeof view.title === "string" ? view.title : "",
+          color: typeof view.color === "string" ? view.color : "",
+          keyMode: view.keyMode,
+        }],
+      },
+      activePaneId: "closed-history-pane",
+      activeId: sessionId,
+      tabColors: {},
+    }).root;
+    const normalizedView = pane?.kind === "pane" ? pane.views[0] : undefined;
+    if (!normalizedView) continue;
+    const paneId = typeof source.paneId === "string" && source.paneId.length <= 128
+      && !/[\u0000-\u001f\u007f]/u.test(source.paneId)
+      ? source.paneId
+      : "";
+    const index = typeof source.index === "number" && Number.isFinite(source.index)
+      ? Math.max(0, Math.min(100_000, Math.trunc(source.index)))
+      : 0;
+    normalized.push({ view: normalizedView, paneId, index });
+  }
+  return normalized;
 }
 
 function loadWorkspaceSnapshot(storageKey: string | null = WORKSPACE_STORAGE_KEY): WorkspaceSnapshot {

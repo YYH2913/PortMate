@@ -118,6 +118,7 @@ export default function FileManagerPanel({
   transfers,
   dismissedTransferIds,
   onTransfer,
+  onTransfers,
   onDismissTransfer,
   onNotice,
 }: {
@@ -125,6 +126,7 @@ export default function FileManagerPanel({
   transfers: TransferTask[];
   dismissedTransferIds: ReadonlySet<string>;
   onTransfer: (task: TransferTask) => void;
+  onTransfers: (tasks: readonly TransferTask[]) => void;
   onDismissTransfer: (transferId: string) => void;
   onNotice: (notice: NoticeState) => void;
 }) {
@@ -629,7 +631,7 @@ export default function FileManagerPanel({
         },
       });
       if (!isFileOperationCurrent(operation)) return;
-      result.tasks.forEach(onTransfer);
+      onTransfers(result.tasks);
       const parts = [
         t("files", [result.tasks.length]),
         formatBytes(result.totalBytes),
@@ -719,7 +721,7 @@ export default function FileManagerPanel({
         },
       });
       if (!isFileOperationCurrent(operation)) return;
-      result.tasks.forEach(onTransfer);
+      onTransfers(result.tasks);
       const parts = [
         t("files", [result.tasks.length]),
         formatBytes(result.totalBytes),

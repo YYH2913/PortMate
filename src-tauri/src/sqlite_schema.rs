@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection as SqliteConnection};
 
-pub(super) const SQLITE_SCHEMA_VERSION: &str = "4";
+pub(super) const SQLITE_SCHEMA_VERSION: &str = "5";
 pub(super) const SQLITE_MIRROR_REBUILD_KEY: &str = "mirrorRebuildRequired";
 
 /// Returns whether schema setup changed persistent state, requiring mirrors
@@ -19,6 +19,27 @@ pub(super) fn ensure_store_schema(connection: &SqliteConnection) -> Result<bool,
                 key text primary key not null,
                 value text not null
             );
+            create trigger if not exists trg_store_revision_insert
+            after insert on kv
+            when new.key = 'session-store'
+            begin
+                insert into metadata (key, value) values ('storeRevision', lower(hex(randomblob(16))))
+                on conflict(key) do update set value = excluded.value;
+            end;
+            create trigger if not exists trg_store_revision_update
+            after update of value on kv
+            when new.key = 'session-store'
+            begin
+                insert into metadata (key, value) values ('storeRevision', lower(hex(randomblob(16))))
+                on conflict(key) do update set value = excluded.value;
+            end;
+            create trigger if not exists trg_store_revision_delete
+            after delete on kv
+            when old.key = 'session-store'
+            begin
+                insert into metadata (key, value) values ('storeRevision', lower(hex(randomblob(16))))
+                on conflict(key) do update set value = excluded.value;
+            end;
             create table if not exists profiles (
                 id text primary key not null,
                 name text not null,

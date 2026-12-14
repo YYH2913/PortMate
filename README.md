@@ -6,7 +6,7 @@
 
 <p align="center">A cross-platform terminal workspace for SSH, serial, and remote operations, with a permissioned MCP session bridge.</p>
 
-<p align="center"><code>v0.1.18</code> · Tauri v2 · React · Rust · Apache-2.0</p>
+<p align="center"><code>v0.1.19</code> · Tauri v2 · React · Rust · Apache-2.0</p>
 
 <p align="center">
   <strong>English</strong> |
@@ -298,9 +298,9 @@ EasyTier 2.6.4 is included in Windows/Linux x64 and macOS Apple Silicon installe
 portable editions and updater packages. The core and CLI are embedded in PortMate;
 connecting prepares and verifies the local runtime without a separate download or
 program-directory selection. Windows additionally requires a separately licensed
-Npcap installation: user-confirmed downloads come from its official site and open
-the interactive installer; Npcap is not bundled or silently installed. Creating a virtual adapter requires platform
-network-administration privileges; relay-only mode works without an adapter.
+Npcap installation through the user-confirmed official interactive installer.
+Connecting in DHCP or static mode requests system authorization if needed to create
+a virtual adapter. Relay-only mode works without an adapter or an authorization prompt.
 Closing the dialog keeps the network running. Disconnecting, exiting PortMate or
 preparing a verified update stops it. See [EasyTier integration](./docs/EASYTIER.md)
 for configuration, source builds, secret handling and upstream licensing.
@@ -808,7 +808,7 @@ npm run desktop:build:windows-gnu
 ```
 
 Native bundles are written below `target/release/bundle/`. The Windows GNU portable
-build writes `target/release-artifacts/PortMate-0.1.18-windows-x86_64-portable.zip`
+build writes `target/release-artifacts/PortMate-0.1.19-windows-x86_64-portable.zip`
 and an extracted directory beside it. With `CARGO_TARGET_DIR` set, both paths use
 that target root instead. Extract the complete ZIP and run `portmate.exe`, keeping
 `portmate-mcp.exe`, `WebView2Loader.dll`, and the license files in their original

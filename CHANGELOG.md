@@ -6,6 +6,32 @@ source builds and release artifacts against the complete release gates maintaine
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-13
+
+### Added
+
+- Request system authorization when EasyTier needs a virtual adapter. / EasyTier 创建虚拟网卡时自动请求系统授权。
+
+### Changed
+
+- Guide Windows users through the official Npcap download and interactive installation. / Windows 版通过同一入口引导下载并安装官方 Npcap。
+- Reduce long-session memory growth and history-related stalls across the terminal and MCP Bridge. / 降低终端与 MCP Bridge 长时间运行的内存增长及历史卡顿。
+
+### Security
+
+- Stop the managed HTTP sidecar when its PortMate parent exits, including abnormal exits. / PortMate 主进程异常退出时关闭托管的 HTTP 子进程。
+- Update `serde_json`, `p521`, and `cross-spawn` to patched releases. / 将 `serde_json`、`p521` 和 `cross-spawn` 更新到已修复的版本。
+
+### Migration
+
+- Upgrade the SQLite Store to schema 5 with indexed revision tracking; existing Store data is retained. / SQLite Store 升级到 schema 5 并增加索引化版本标记，保留现有数据。
+
+### Fixed
+
+- Keep MCP Bridge status in sync and stop its HTTP sidecar promptly when PortMate exits. / 同步 MCP Bridge 运行状态，并在 PortMate 退出时及时关闭 HTTP 子进程。
+- Resolve relative SFTP downloads from the SFTP working directory and report blocked remote path components. / 下载时按 SFTP 工作目录解析相对路径，并指出导致扫描失败的远端路径分量。
+- Improve transfer integrity and retry handling for SFTP, SCP, TFTP, XModem and YModem. / 改进 SFTP、SCP、TFTP、XModem 与 YModem 的完整性检查和重试处理。
+
 ## [0.1.18] - 2026-11-29
 
 ### Added

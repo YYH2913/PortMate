@@ -6,7 +6,7 @@
 
 <p align="center">面向 SSH、串口与远程运维场景的跨平台终端工作台，并提供受控的 MCP 会话桥接能力。</p>
 
-<p align="center"><code>v0.1.18</code> · Tauri v2 · React · Rust · Apache-2.0</p>
+<p align="center"><code>v0.1.19</code> · Tauri v2 · React · Rust · Apache-2.0</p>
 
 <p align="center">
   <a href="./README.md">English</a> |
@@ -257,8 +257,8 @@ Windows/Linux x64、macOS Apple Silicon 的安装包、便携版和自动更新�
 EasyTier 2.6.4 核心与 CLI，点击连接即可从本地准备并校验核心，无需选择程序目录。
 Windows 另需单独许可的 Npcap：仅在用户确认后从官方下载并打开交互式安装器，
 由用户自行确认 EULA 与 UAC；PortMate 不捆绑 Npcap，不静默安装。
-创建虚拟网卡需要对应平台的
-网络管理权限，仅中继模式无需网卡。关闭窗口后组网继续运行，断开、退出 PortMate 或
+DHCP 或静态地址模式会在创建虚拟网卡需要时请求系统授权。仅中继模式无需网卡或授权。
+关闭窗口后组网继续运行，断开、退出 PortMate 或
 准备安装已验证的更新时停止。配置、密钥处理与上游许可见 [EasyTier 集成说明](./docs/EASYTIER.md#中文)。
 
 ## 桌面文件传输
@@ -714,7 +714,7 @@ npm run desktop:build:windows-gnu
 ```
 
 原生安装包位于 `target/release/bundle/`。Windows GNU 便携构建生成
-`target/release-artifacts/PortMate-0.1.18-windows-x86_64-portable.zip`，并在同一目录
+`target/release-artifacts/PortMate-0.1.19-windows-x86_64-portable.zip`，并在同一目录
 保留解压后的文件夹；设置 `CARGO_TARGET_DIR` 时改用指定的 target 根目录。
 完整解压 ZIP 后运行 `portmate.exe`，保留同目录的 `portmate-mcp.exe`、
 `WebView2Loader.dll` 和许可文件的原有位置。Windows 需要安装 Microsoft Edge WebView2 Runtime。

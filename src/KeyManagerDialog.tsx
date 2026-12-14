@@ -1,6 +1,6 @@
 import { formatUiList, t, useLocale, localizeDiagnostic } from "./i18n";
 import { requestAppConfirm } from "./app-dialog";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   AlertCircle,
@@ -113,7 +113,7 @@ type PortableVaultStatus = {
   path: string;
 };
 
-export default function KeyManagerDialog({
+function KeyManagerDialog({
   hostKeys,
   sessions,
   prepareProfile,
@@ -149,13 +149,19 @@ export default function KeyManagerDialog({
   onClose: () => void;
 }) {
   useLocale();
-  const sshSessions = sessions.filter((session) => isSshLikeProfile(session.profile));
-  const credentialSessions = sessions.filter((session) => (
+  // Session event history updates the parent App independently of profile
+  // summaries. Keep the manager's profile-derived collections stable across
+  // those unrelated renders instead of rescanning every saved session.
+  const sshSessions = useMemo(
+    () => sessions.filter((session) => isSshLikeProfile(session.profile)),
+    [sessions],
+  );
+  const credentialSessions = useMemo(() => sessions.filter((session) => (
     session.profile.connection.kind === "ssh"
     || session.profile.connection.kind === "tmux"
     || session.profile.connection.kind === "tcp"
     || session.profile.connection.kind === "telnet"
-  ));
+  )), [sessions]);
   const [profileId, setProfileId] = useState(sshSessions[0]?.profile.id ?? "");
   const [knownHostsText, setKnownHostsText] = useState("");
   const [exportText, setExportText] = useState("");
@@ -223,19 +229,30 @@ export default function KeyManagerDialog({
   const mountedRef = useRef(true);
   const credentialSyncRevisionRef = useRef(credentialSyncRevision);
 
-  const selectedProfile = sshSessions.find((session) => session.profile.id === profileId)?.profile ?? null;
-  const selectedProfileScanKey = selectedProfile
-    ? JSON.stringify(prepareProfile(selectedProfile))
-    : "";
+  const selectedProfile = useMemo(
+    () => sshSessions.find((session) => session.profile.id === profileId)?.profile ?? null,
+    [profileId, sshSessions],
+  );
+  const selectedProfileScanKey = useMemo(
+    () => selectedProfile ? JSON.stringify(prepareProfile(selectedProfile)) : "",
+    [prepareProfile, selectedProfile],
+  );
   const selectedProfileScanKeyRef = useRef(selectedProfileScanKey);
   selectedProfileScanKeyRef.current = selectedProfileScanKey;
-  const editingKey = hostKeys.keys.find((key) => key.id === editingKeyId) ?? null;
-  const visibleHostKeys = hostKeys.keys.filter((key) => (
+  const editingKey = useMemo(
+    () => hostKeys.keys.find((key) => key.id === editingKeyId) ?? null,
+    [editingKeyId, hostKeys.keys],
+  );
+  const visibleHostKeys = useMemo(() => hostKeys.keys.filter((key) => (
     (keyScopeFilter === "all" || key.scope === keyScopeFilter)
     && (keyProfileFilter === "all" || key.profileId === keyProfileFilter)
-  ));
-  const selectedVisibleHostKeys = visibleHostKeys.filter((key) => selectedHostKeyIds.includes(key.id));
-  const clientIdentityItems = sshSessions.flatMap((session) => {
+  )), [hostKeys.keys, keyProfileFilter, keyScopeFilter]);
+  const selectedHostKeyIdSet = useMemo(() => new Set(selectedHostKeyIds), [selectedHostKeyIds]);
+  const selectedVisibleHostKeys = useMemo(
+    () => visibleHostKeys.filter((key) => selectedHostKeyIdSet.has(key.id)),
+    [selectedHostKeyIdSet, visibleHostKeys],
+  );
+  const clientIdentityItems = useMemo(() => sshSessions.flatMap((session) => {
     const profile = session.profile;
     if (!isSshLikeProfile(profile)) return [];
     return profile.connection.identityRefs.map((identity, index): ClientIdentityItem => ({
@@ -245,21 +262,34 @@ export default function KeyManagerDialog({
       identity,
       jumpInUse: profile.connection.jumps.some((jump) => jump.identityRef === identity.id),
     }));
-  });
+  }), [sshSessions]);
   const normalizedClientKeyQuery = clientKeyQuery.trim().toLowerCase();
-  const visibleClientIdentityItems = clientIdentityItems.filter((item) => (
+  const visibleClientIdentityItems = useMemo(() => clientIdentityItems.filter((item) => (
     (clientKeySourceFilter === "all" || item.identity.source === clientKeySourceFilter)
     && (clientKeyProfileFilter === "all" || item.profileId === clientKeyProfileFilter)
     && (!normalizedClientKeyQuery || `${item.identity.label} ${item.identity.fingerprintSha256 ?? ""} ${item.identity.path ?? ""} ${item.profileName}`.toLowerCase().includes(normalizedClientKeyQuery))
-  ));
-  const clientIdentityGroups = groupClientIdentityItems(visibleClientIdentityItems, clientKeyGroupBy);
-  const selectedClientIdentityItems = clientIdentityItems.filter((item) => selectedClientKeyIds.includes(item.selectionId));
-  const editingClientIdentityItem = clientIdentityItems.find((item) => item.selectionId === editingClientKeyId) ?? null;
-  const editingClientSecretUsage = editingClientIdentityItem?.identity.secretRef
+  )), [clientIdentityItems, clientKeyProfileFilter, clientKeySourceFilter, normalizedClientKeyQuery]);
+  const clientIdentityGroups = useMemo(
+    () => groupClientIdentityItems(visibleClientIdentityItems, clientKeyGroupBy),
+    [clientKeyGroupBy, visibleClientIdentityItems],
+  );
+  const selectedClientKeyIdSet = useMemo(() => new Set(selectedClientKeyIds), [selectedClientKeyIds]);
+  const selectedClientIdentityItems = useMemo(
+    () => clientIdentityItems.filter((item) => selectedClientKeyIdSet.has(item.selectionId)),
+    [clientIdentityItems, selectedClientKeyIdSet],
+  );
+  const editingClientIdentityItem = useMemo(
+    () => clientIdentityItems.find((item) => item.selectionId === editingClientKeyId) ?? null,
+    [clientIdentityItems, editingClientKeyId],
+  );
+  const editingClientSecretUsage = useMemo(() => editingClientIdentityItem?.identity.secretRef
     ? clientIdentityItems.filter((item) => item.identity.secretRef === editingClientIdentityItem.identity.secretRef).length
-    : 0;
-  const selectedAgentKeys = agentKeys.filter((identity) => selectedAgentKeyIds.includes(identityStableKey(identity)));
-  const credentialProfilesKey = JSON.stringify(credentialSessions.map((session) => session.profile));
+    : 0, [clientIdentityItems, editingClientIdentityItem]);
+  const selectedAgentKeyIdSet = useMemo(() => new Set(selectedAgentKeyIds), [selectedAgentKeyIds]);
+  const selectedAgentKeys = useMemo(
+    () => agentKeys.filter((identity) => selectedAgentKeyIdSet.has(identityStableKey(identity))),
+    [agentKeys, selectedAgentKeyIdSet],
+  );
   const vaultOperationBusy = credentialOperationBusy || portableVaultBusy || migrationBusy !== null || migrationRecoveryBusy || migrationDiagnosticBusy;
   const credentialMutationsFrozen = migrationRecoveryChecking || Boolean(migrationRecovery) || Boolean(migrationRecoveryStatusError);
   const credentialMutationControlsDisabled = clientKeyMutationBusy || vaultOperationBusy || credentialMutationsFrozen;
@@ -307,7 +337,7 @@ export default function KeyManagerDialog({
       setMigrationScopeProfileId("all");
     }
     invalidateMigrationState();
-  }, [credentialProfilesKey]);
+  }, [credentialSessions]);
 
   useEffect(() => {
     refreshGate.current.invalidate("host-scan");
@@ -1735,7 +1765,7 @@ export default function KeyManagerDialog({
             {visibleHostKeys.map((key) => (
               <div key={key.id} className="key-row">
                 <label className="key-row-select">
-                  <input type="checkbox" disabled={hostKeyMutationBusy} checked={selectedHostKeyIds.includes(key.id)} onChange={(event) => toggleHostKeySelection(key.id, event.target.checked)} />
+                  <input type="checkbox" disabled={hostKeyMutationBusy} checked={selectedHostKeyIdSet.has(key.id)} onChange={(event) => toggleHostKeySelection(key.id, event.target.checked)} />
                 </label>
                 <strong>{key.alias}:{key.port}</strong>
                 <span>{key.algorithm} · {key.fingerprintSha256}</span>
@@ -2049,7 +2079,7 @@ export default function KeyManagerDialog({
                   <header><strong>{group.label}</strong><span>{group.items.length}</span></header>
                   {group.items.map((item) => (
                     <div key={item.selectionId} className={`client-key-row${item.jumpInUse ? " in-use" : ""}${editingClientKeyId === item.selectionId ? " editing" : ""}`}>
-                      <input type="checkbox" disabled={clientKeyControlsDisabled} checked={selectedClientKeyIds.includes(item.selectionId)} onChange={(event) => toggleClientIdentitySelection(item.selectionId, event.target.checked)} />
+                      <input type="checkbox" disabled={clientKeyControlsDisabled} checked={selectedClientKeyIdSet.has(item.selectionId)} onChange={(event) => toggleClientIdentitySelection(item.selectionId, event.target.checked)} />
                       <span className="client-key-main">
                         <strong title={item.identity.label}>{item.identity.label}</strong>
                         <code title={item.identity.fingerprintSha256 ?? item.identity.path ?? item.identity.id}>{item.identity.fingerprintSha256 ?? item.identity.path ?? t("unknown-fingerprint")}</code>
@@ -2132,7 +2162,7 @@ export default function KeyManagerDialog({
             <div className="agent-key-list">
               {agentKeys.map((identity, index) => (
                 <div key={`${identityStableKey(identity)}:${index}`} className="client-key-row agent-row">
-                  <input type="checkbox" disabled={clientKeyControlsDisabled} checked={selectedAgentKeyIds.includes(identityStableKey(identity))} onChange={(event) => toggleAgentIdentitySelection(identity, event.target.checked)} />
+                  <input type="checkbox" disabled={clientKeyControlsDisabled} checked={selectedAgentKeyIdSet.has(identityStableKey(identity))} onChange={(event) => toggleAgentIdentitySelection(identity, event.target.checked)} />
                   <span className="client-key-main">
                     <strong title={identity.label}>{identity.label}</strong>
                     <code title={identity.fingerprintSha256 ?? ""}>{identity.fingerprintSha256 ?? t("unknown-fingerprint")}</code>
@@ -2149,6 +2179,8 @@ export default function KeyManagerDialog({
     </div>
   );
 }
+
+export default memo(KeyManagerDialog);
 
 function DialogField({ label, children }: { label: string; children: ReactNode }) {
   useLocale();

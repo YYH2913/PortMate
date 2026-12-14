@@ -1619,6 +1619,11 @@ function TerminalCanvas({
           pending.serialDetectionKey = context.key;
         }
       }
+      // Raw bytes are the canonical renderer input. Keeping the decoded text
+      // beside every raw frame doubles retained payload memory during bursts.
+      if (pending.rawBytes && pending.event.text) {
+        pending.event = { ...pending.event, text: undefined };
+      }
       pendingEventWrites.push(pending);
     };
     const nextEventWriteBatch = (): PendingTerminalWrite[] | null => {
@@ -1659,7 +1664,7 @@ function TerminalCanvas({
         for (const pending of batch) settleTerminalEventId(seenEventsRef.current, pendingEventIds, pending.event.id);
         return true;
       }
-      const eventText = batch.map((pending) => pending.event.text ?? "").join("");
+      const eventText = first.rawBytes ? "" : batch.map((pending) => pending.event.text ?? "").join("");
       // Consume each admitted inbound packet once, in render order. Historical
       // replays, truncated frames and old-connection packets are not evidence.
       const context = serialContextRef.current;
@@ -1838,6 +1843,9 @@ function TerminalCanvas({
     };
     const enqueueFallback = (pending: PendingTerminalWrite, rawMatched = false) => {
       pending.waitingForRaw = false;
+      if (pending.rawBytes && pending.event.text) {
+        pending.event = { ...pending.event, text: undefined };
+      }
       if (!rawMatched) fastPathTextDecoder = new TextDecoder();
       scheduleEventWriteDrain();
     };

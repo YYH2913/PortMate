@@ -6311,5 +6311,78 @@
     "id": "native-message-018c96712531",
     "source": "Download Npcap 1.90 from https://npcap.com/dist/npcap-1.90.exe ?\n\nRead https://github.com/nmap/npcap/blob/v1.90/LICENSE first. Npcap states that downloading, installing or using it constitutes agreement to its EULA. Continue only if you agree and meet its license limits (normally five installations, with exceptions). Npcap is separate Nmap Project software, not bundled with PortMate.\n\n请先阅读上述 Npcap EULA。其条款规定下载、安装或使用即表示同意许可；仅在您同意并符合使用限制时继续（免费许可通常限五台安装，另有例外）。是否从 Npcap 官方下载？",
     "causeIndices": []
+  },
+  {
+    "id": "native-message-1d8225cc577c",
+    "source": "无法打开 SQLite 检查凭据迁移恢复记录: {0}",
+    "causeIndices": [
+      0
+    ]
+  },
+  {
+    "id": "native-message-169707d2ba58",
+    "source": "无法检查凭据迁移恢复记录: {0}",
+    "causeIndices": [
+      0
+    ]
+  },
+  {
+    "id": "native-message-c5c2ecd2ef23",
+    "source": "OneKey 提示补全缺少连接代际，请刷新终端后重试",
+    "causeIndices": []
+  },
+  {
+    "id": "native-message-9f4b5fee2924",
+    "source": "终端日志全局字节配额已满",
+    "causeIndices": []
+  },
+  {
+    "id": "native-message-a149fc5a37db",
+    "source": "终端日志全局队列已关闭",
+    "causeIndices": []
+  },
+  {
+    "id": "native-message-a797c621ce8d",
+    "source": "终端日志请求缺少全局内存配额",
+    "causeIndices": []
+  },
+  {
+    "id": "native-message-52a229f75a67",
+    "source": "终端日志队列已满",
+    "causeIndices": []
+  },
+  {
+    "id": "native-message-1a6e41efccff",
+    "source": "无法检查 PortMate SQLite store 快照: {0}",
+    "causeIndices": [
+      0
+    ]
+  },
+  {
+    "id": "native-message-8f181fc78dd4",
+    "source": "TFTP 传输大小不匹配: 已发送 {0}，预期 {1}",
+    "causeIndices": []
+  },
+  {
+    "id": "native-message-b3dfbe898104",
+    "source": "文件批次不能跨会话入队",
+    "causeIndices": []
+  },
+  {
+    "id": "native-message-dd2380f982f7",
+    "source": "文件批次规划期间 SSH runtime 已变化，请刷新后重试",
+    "causeIndices": []
+  },
+  {
+    "id": "native-message-6f3783f4c60c",
+    "source": "MCP HTTP 监听地址 {0} 已被占用。PortMate 未终止占用进程；请释放该地址或修改监听设置后重试。",
+    "causeIndices": []
+  },
+  {
+    "id": "native-message-a5931288855c",
+    "source": "无法检查 MCP HTTP 监听地址 {0}: {1}",
+    "causeIndices": [
+      1
+    ]
   }
 ]
