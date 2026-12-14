@@ -630,10 +630,24 @@ async fn wait_for_transfer_progress(state: &AppState, task_id: &str, label: &str
     .await;
     match result {
         Ok(Ok(())) => {}
-        Ok(Err(task)) => panic!("{label} reached a terminal state before progress: {task:?}"),
+        Ok(Err(task)) => {
+            let screen = state
+                .store
+                .lock()
+                .unwrap()
+                .screen(&task.session_id)
+                .unwrap_or_default();
+            panic!("{label} reached a terminal state before progress: {task:?}; screen={screen:?}");
+        }
         Err(_) => {
             let task = state.store.lock().unwrap().transfer_by_id(task_id).unwrap();
-            panic!("{label} did not report progress: {task:?}");
+            let screen = state
+                .store
+                .lock()
+                .unwrap()
+                .screen(&task.session_id)
+                .unwrap_or_default();
+            panic!("{label} did not report progress: {task:?}; screen={screen:?}");
         }
     }
 }

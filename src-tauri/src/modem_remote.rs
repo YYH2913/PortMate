@@ -297,14 +297,20 @@ pub(super) fn modem_remote_command(
 ) -> String {
     match (protocol, upload) {
         (TransferProtocol::Xmodem, true) => {
-            let target = modem_shell_path(remote_path);
-            format!(
-                "{}\r",
-                modem_raw_tty_shell_command(
-                    &format!("rm -f {target} && rx {target}"),
-                    readiness_token,
+            let (parent, file_name) = remote_parent_and_file_name(remote_path);
+            let file_name = modem_shell_path(&file_name);
+            let receiver = modem_raw_tty_shell_command(
+                &format!("rm -f {file_name} && rx {file_name}"),
+                readiness_token,
+            );
+            if parent.is_empty() {
+                format!("{receiver}\r")
+            } else {
+                let parent = modem_shell_path(&parent);
+                format!(
+                    "mkdir -p {parent} && cd {parent} && {receiver}\r"
                 )
-            )
+            }
         }
         (TransferProtocol::Xmodem, false) => format!(
             "{}\r",

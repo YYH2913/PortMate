@@ -85,6 +85,43 @@ fn remote_modem_command_uses_raw_tty_and_non_echoing_markers() {
     assert!(!command.contains("__PORTMATE_MODEM_modem-token-1_READY__"));
     assert!(!command.contains("__PORTMATE_MODEM_modem-token-1_DONE__"));
 
+    let xmodem_upload = modem_remote_command(
+        TransferProtocol::Xmodem,
+        true,
+        "/tmp/nested-transfers/file.bin.portmate-part",
+        token,
+    );
+    assert!(
+        xmodem_upload.contains("mkdir -p '/tmp/nested-transfers' && cd '/tmp/nested-transfers' &&"),
+        "{xmodem_upload}"
+    );
+    assert!(
+        xmodem_upload.contains("rm -f 'file.bin.portmate-part' && rx 'file.bin.portmate-part'"),
+        "{xmodem_upload}"
+    );
+    assert!(
+        !xmodem_upload.contains("rx '/tmp/nested-transfers/file.bin.portmate-part'"),
+        "{xmodem_upload}"
+    );
+
+    let quoted_xmodem_upload = modem_remote_command(
+        TransferProtocol::Xmodem,
+        true,
+        "/tmp/nested transfer/file name 'one'.bin.portmate-part",
+        token,
+    );
+    assert!(
+        quoted_xmodem_upload
+            .contains("mkdir -p '/tmp/nested transfer' && cd '/tmp/nested transfer' &&"),
+        "{quoted_xmodem_upload}"
+    );
+    assert!(
+        quoted_xmodem_upload.contains(
+            r#"rm -f 'file name '\''one'\''.bin.portmate-part' && rx 'file name '\''one'\''.bin.portmate-part'"#
+        ),
+        "{quoted_xmodem_upload}"
+    );
+
     let root_command = modem_remote_command(TransferProtocol::Zmodem, true, "/file.bin", token);
     assert!(root_command.contains("mkdir -p '/'"), "{root_command}");
     assert!(root_command.contains("cd '/'"), "{root_command}");
