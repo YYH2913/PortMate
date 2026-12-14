@@ -1,7 +1,9 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::process::{Command, Stdio};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -35,7 +37,7 @@ PORTMATE_MCP_HTTP_TOKEN=portmate-parent-watchdog-test-token \
 "$1" --http </dev/null >/dev/null 2>"$3" &
 child=$!
 printf '%s\n' "$child" >"$2"
-sleep 1
+IFS= read -r _ || exit 1
 kill -0 "$child"
 "#,
         )
@@ -44,22 +46,21 @@ kill -0 "$child"
         .arg(&pid_path)
         .arg(&stderr_path)
         .arg(address.to_string())
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
+        .spawn()
         .unwrap();
+    let mut parent = TestParent(parent);
 
-    let pid = fs::read_to_string(&pid_path)
-        .unwrap()
-        .trim()
-        .parse::<libc::pid_t>()
-        .unwrap();
-    if !parent.success() {
-        terminate_process(pid);
-        let diagnostics = fs::read_to_string(&stderr_path).unwrap_or_default();
-        panic!("watchdog parent could not keep the sidecar alive: {diagnostics}");
-    }
+    let pid = wait_for_pid(&pid_path, &mut parent.0, &stderr_path);
+    wait_for_listener(address, &mut parent.0, pid, &stderr_path);
+    parent.0.kill().unwrap();
+    let parent_status = parent.0.wait().unwrap();
+    assert!(
+        !parent_status.success(),
+        "the test parent unexpectedly exited normally"
+    );
 
     let deadline = Instant::now() + WATCHDOG_EXIT_TIMEOUT;
     while process_exists(pid) {
@@ -80,6 +81,85 @@ kill -0 "$child"
     drop(listener);
 
     fs::remove_dir_all(root).unwrap();
+}
+
+fn wait_for_pid(
+    path: &std::path::Path,
+    parent: &mut Child,
+    stderr_path: &std::path::Path,
+) -> libc::pid_t {
+    let deadline = Instant::now() + WATCHDOG_EXIT_TIMEOUT;
+    loop {
+        if let Ok(value) = fs::read_to_string(path) {
+            if let Ok(pid) = value.trim().parse::<libc::pid_t>() {
+                return pid;
+            }
+        }
+        if Instant::now() >= deadline {
+            let diagnostics = fs::read_to_string(stderr_path).unwrap_or_default();
+            panic!("test parent did not start the MCP sidecar: {diagnostics}");
+        }
+        assert!(
+            parent.try_wait().unwrap().is_none(),
+            "test parent exited before starting the MCP sidecar"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_for_listener(
+    address: SocketAddr,
+    parent: &mut Child,
+    pid: libc::pid_t,
+    stderr_path: &std::path::Path,
+) {
+    let deadline = Instant::now() + WATCHDOG_EXIT_TIMEOUT;
+    loop {
+        if probe_http_listener(address) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            terminate_process(pid);
+            let diagnostics = fs::read_to_string(stderr_path).unwrap_or_default();
+            panic!(
+                "MCP HTTP sidecar did not bind {address} before its parent exited: {diagnostics}"
+            );
+        }
+        assert!(
+            parent.try_wait().unwrap().is_none(),
+            "test parent exited before MCP HTTP listener became ready"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn probe_http_listener(address: SocketAddr) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(100)) else {
+        return false;
+    };
+    if stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .is_err()
+        || stream
+            .write_all(b"GET /mcp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .is_err()
+    {
+        return false;
+    }
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).is_ok()
+        && response.starts_with(b"HTTP/1.1 405 Method Not Allowed")
+}
+
+struct TestParent(Child);
+
+impl Drop for TestParent {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 }
 
 fn process_exists(pid: libc::pid_t) -> bool {
