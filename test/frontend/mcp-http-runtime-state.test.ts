@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyPeerRuntimeStatus,
   beginMcpHttpRuntimeMutation,
   beginMcpHttpRuntimeProbe,
   finishMcpHttpRuntimeMutation,
@@ -34,5 +35,16 @@ describe("shared MCP HTTP runtime status", () => {
     expect(phases).toEqual(["running", "stopped"]);
     expect(beginMcpHttpRuntimeProbe()).not.toBeNull();
     unsubscribe();
+  });
+});
+
+
+describe("cross-window MCP HTTP runtime status", () => {
+  it("applies a peer mutation and rejects a status probe started before it", () => {
+    const staleProbe = beginMcpHttpRuntimeProbe()!;
+    applyPeerRuntimeStatus({ phase: "running", endpoint: "http://127.0.0.1:8787/mcp", pid: 42 });
+
+    expect(getMcpHttpRuntimeSnapshot()).toMatchObject({ phase: "running", pid: 42 });
+    expect(publishMcpHttpRuntimeProbe(staleProbe, { phase: "stopped" })).toBe(false);
   });
 });
