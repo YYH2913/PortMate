@@ -42,9 +42,14 @@ export default function McpBridgeQuickStart({ paused, onOpen, onError }: {
       }
     };
     void refresh();
+    const refreshWhenVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     const timer = window.setInterval(() => void refresh(), 5_000);
     return () => {
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
       gate.invalidate("status");
     };
   }, [available, gate, paused]);

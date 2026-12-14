@@ -100,6 +100,10 @@ export function useMcpHttpController(grants: readonly McpGrant[]) {
   }
 
   useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (available && !document.hidden) void refreshRuntime();
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     if (available) {
       void refreshAccess();
       void refreshRuntime();
@@ -108,7 +112,11 @@ export function useMcpHttpController(grants: readonly McpGrant[]) {
       setNow(Date.now());
       if (available && !document.hidden) void refreshRuntime();
     }, 2_000);
-    return () => { window.clearInterval(timer); gate.invalidateAll(); };
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      gate.invalidateAll();
+    };
   }, [available, gate]);
 
   function update(patch: Partial<McpHttpConfigRequest>) {
