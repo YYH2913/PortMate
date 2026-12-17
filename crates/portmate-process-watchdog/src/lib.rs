@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
+#[cfg(any(windows, unix))]
 const WATCHDOG_THREAD_NAME: &str = "parent-watchdog";
 
 pub fn install_parent_watchdog_from_environment(variable_name: &str) -> Result<(), String> {
@@ -70,35 +70,18 @@ fn install_unix_parent_watchdog(parent_pid: u32) -> Result<(), String> {
         return Err("parent process is no longer available".to_string());
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        // Linux can deliver a signal as soon as the direct parent exits. Recheck after
-        // arming it to close the race where the parent exits during this setup.
-        if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } != 0 {
-            return Err(format!(
-                "could not arm parent-exit signal: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        if unsafe { libc::getppid() } != parent_pid {
-            std::process::exit(0);
-        }
-        Ok(())
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _watchdog = std::thread::Builder::new()
-            .name(WATCHDOG_THREAD_NAME.to_string())
-            .spawn(move || loop {
+    // Linux PR_SET_PDEATHSIG follows the creating thread, not the process,
+    // and the child may inherit an ignored SIGTERM. Watch the PPID instead.
+    let _watchdog = std::thread::Builder::new()
+        .name(WATCHDOG_THREAD_NAME.to_string())
+        .spawn(move || {
+            while unsafe { libc::getppid() } == parent_pid {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                if unsafe { libc::getppid() } != parent_pid {
-                    std::process::exit(0);
-                }
-            })
-            .map_err(|error| format!("could not start parent process watchdog: {error}"))?;
-        Ok(())
-    }
+            }
+            std::process::exit(0);
+        })
+        .map_err(|error| format!("could not start parent process watchdog: {error}"))?;
+    Ok(())
 }
 
 #[cfg(windows)]

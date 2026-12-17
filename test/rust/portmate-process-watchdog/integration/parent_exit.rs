@@ -1,7 +1,7 @@
 #![cfg(any(unix, windows))]
 
 use std::fs;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -71,6 +71,17 @@ fn run_test_controller() {
 }
 
 fn run_parent_helper() {
+    // Let the creating thread exit only after the child has armed its watchdog.
+    let mut child = thread::spawn(spawn_ready_child).join().unwrap();
+    fs::write(test_root().join("child.pid"), child.id().to_string()).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "watched child exited with its creating thread while the parent process was alive"
+    );
+}
+
+fn spawn_ready_child() -> Child {
     let root = test_root();
     let ready_path = root.join("child.ready");
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -102,11 +113,7 @@ fn run_parent_helper() {
         thread::sleep(Duration::from_millis(20));
     }
 
-    fs::write(root.join("child.pid"), child.id().to_string()).unwrap();
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "watched child exited while its parent was alive"
-    );
+    child
 }
 
 fn run_watched_child() {

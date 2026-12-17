@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const WATCHDOG_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
-fn managed_http_sidecar_exits_after_its_parent_dies() {
+fn managed_http_sidecar_releases_port_after_parent_crash_even_if_sigterm_is_ignored() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -30,6 +30,8 @@ fn managed_http_sidecar_exits_after_its_parent_dies() {
         .arg("-c")
         .arg(
             r#"
+# The sidecar inherits ignored signals. Its watchdog must not rely on SIGTERM.
+trap '' TERM
 PORTMATE_MCP_PARENT_PID=$$ \
 PORTMATE_MCP_HTTP=1 \
 PORTMATE_MCP_HTTP_ADDR=$4 \
