@@ -126,6 +126,7 @@ for (const entry of matrix.sdks) {
 }
 
 function swiftManifest(sdkVersion) {
+  const legacy = sdkVersion.startsWith("0.");
   return `// swift-tools-version: 6.1
 
 import PackageDescription
@@ -133,7 +134,7 @@ import PackageDescription
 let package = Package(
     name: "mcp-swift-client-check",
     platforms: [
-        .macOS(.v13),
+        .macOS(.v${legacy ? 13 : 15}),
     ],
     products: [
         .executable(name: "McpSwiftClientCheck", targets: ["McpSwiftClientCheck"]),
@@ -148,7 +149,7 @@ let package = Package(
             dependencies: [
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "SystemPackage", package: "swift-system"),
-            ]
+            ]${legacy ? "" : ',\n            swiftSettings: [.define("MCP_SDK_1")]'}
         ),
     ]
 )

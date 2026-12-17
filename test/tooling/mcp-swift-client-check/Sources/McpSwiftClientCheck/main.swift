@@ -85,10 +85,9 @@ struct McpSwiftClientCheck {
             )
             let client = Client(name: "portmate-swift-sdk-check", version: sdkVersion)
             do {
-                let initialized = try await client.connect(transport: transport)
                 let messages = try await exercise(
                     client: client,
-                    initialized: initialized,
+                    connection: transport,
                     transport: "stdio",
                     protocolVersion: protocolVersion
                 )
@@ -131,22 +130,32 @@ struct McpSwiftClientCheck {
         guard let url = URL(string: endpoint) else {
             throw CheckError.failure("Invalid HTTP endpoint: \(endpoint)")
         }
-        let transport = HTTPClientTransport(
-            endpoint: url,
-            streaming: false,
-            protocolVersion: protocolVersion,
-            requestModifier: { request in
-                var request = request
-                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                return request
-            }
-        )
+        #if MCP_SDK_1
+            let transport = HTTPClientTransport(
+                endpoint: url,
+                opensStandaloneStream: false,
+                protocolVersion: protocolVersion,
+                requestModifier: { request in
+                    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                }
+            )
+        #else
+            let transport = HTTPClientTransport(
+                endpoint: url,
+                streaming: false,
+                protocolVersion: protocolVersion,
+                requestModifier: { request in
+                    var request = request
+                    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                    return request
+                }
+            )
+        #endif
         let client = Client(name: "portmate-swift-sdk-check", version: sdkVersion)
         do {
-            let initialized = try await client.connect(transport: transport)
             let requests = try await exercise(
                 client: client,
-                initialized: initialized,
+                connection: transport,
                 transport: "HTTP",
                 protocolVersion: protocolVersion
             )
@@ -162,36 +171,47 @@ struct McpSwiftClientCheck {
 
     private static func exercise(
         client: Client,
-        initialized: Initialize.Result,
+        connection: any Transport,
         transport: String,
         protocolVersion: String
     ) async throws -> Int {
+        let initialized = try await client.connect(transport: connection)
         try require(
             initialized.protocolVersion == protocolVersion,
             "\(transport) negotiated \(initialized.protocolVersion); expected \(protocolVersion)"
         )
-        try require(initialized.serverInfo.name == "portmate-mcp", "\(transport) initialized the wrong server")
+        #if MCP_SDK_1
+            let serverName = initialized.serverInfo?.name
+        #else
+            let serverName = initialized.serverInfo.name
+        #endif
+        try require(serverName == "portmate-mcp", "\(transport) initialized the wrong server")
         try await client.ping()
 
-        let (tools, _) = try await client.listTools()
+        let tools = try await client.listTools().tools
         try require(tools.contains { $0.name == "list_sessions" }, "\(transport) tools/list omitted list_sessions")
 
-        let (resources, _) = try await client.listResources()
+        let resources = try await client.listResources().resources
         try require(
             resources.contains { $0.uri == "portmate://sessions" },
             "\(transport) resources/list omitted sessions"
         )
 
-        let (templates, _) = try await client.listResourceTemplates()
+        let templates = try await client.listResourceTemplates().templates
         try require(
             templates.contains { $0.uriTemplate.hasPrefix("portmate://sessions/{id}/") },
             "\(transport) resources/templates/list omitted session templates"
         )
 
-        let (prompts, _) = try await client.listPrompts()
+        let prompts = try await client.listPrompts().prompts
         try require(!prompts.isEmpty, "\(transport) prompts/list returned no prompts")
 
-        let contents = try await client.readResource(uri: "portmate://sessions")
+        let result = try await client.readResource(uri: "portmate://sessions")
+        #if MCP_SDK_1
+            let contents = result.contents
+        #else
+            let contents = result
+        #endif
         try require(
             contents.first?.mimeType == "application/json",
             "\(transport) returned the wrong sessions MIME type"
