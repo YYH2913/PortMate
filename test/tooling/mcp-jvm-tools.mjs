@@ -12,6 +12,9 @@ import { spawnSync } from "node:child_process";
 import { resolveCargoTargetDirectory } from "./mcp-binary-path.mjs";
 import { extractSdkToolArchive } from "./sdk-tool-archive.mjs";
 
+// Match the Central mirror in test/compat/maven-settings.xml for CI runners sharing an IP.
+export const MAVEN_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2";
+
 export async function createMavenRunner({ projectRoot, manifestRoot, distribution }) {
   if (
     typeof distribution !== "object"
@@ -50,6 +53,7 @@ export async function createMavenRunner({ projectRoot, manifestRoot, distributio
       "-classpath",
       join(boot, launchers[0]),
       "org.codehaus.plexus.classworlds.launcher.Launcher",
+      "--settings", join(projectRoot, "test", "compat", "maven-settings.xml"),
       ...args,
     ], { cwd: options.cwd ?? manifestRoot, ...options });
   };
@@ -72,7 +76,7 @@ async function ensureMaven(projectRoot, { version, sha512 }) {
   const archiveName = `apache-maven-${version}-bin.tar.gz`;
   const archive = join(toolsRoot, `${archiveName}.download`);
   const response = await fetch(
-    `https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${version}/${archiveName}`,
+    `${MAVEN_CENTRAL_MIRROR}/org/apache/maven/apache-maven/${version}/${archiveName}`,
     { signal: AbortSignal.timeout(120_000) },
   );
   if (!response.ok) throw new Error(`Failed to download Maven ${version}: HTTP ${response.status}`);

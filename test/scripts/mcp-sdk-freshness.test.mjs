@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
+  MCP_SDK_SOURCES,
   assertLatestCovered,
   compareStableVersions,
   fetchTextWithRetries,
@@ -49,6 +51,16 @@ describe("MCP SDK freshness audit", () => {
     expect(() => assertLatestCovered(source, ["1.29.0", "2.0.0"], "2.1.0")).toThrow(
       "Python: registry latest 2.1.0 is absent from test/tooling/mcp-python-client-versions.json; newest covered version is 2.0.0",
     );
+  });
+
+  it("queries Java and Kotlin metadata on the same Central mirror as the JVM checks", () => {
+    const settings = readFileSync(new URL("../compat/maven-settings.xml", import.meta.url), "utf8");
+    const mirror = /<url>([^<]+)<\/url>/.exec(settings)?.[1];
+    const sources = MCP_SDK_SOURCES.filter(({ responseFormat }) => responseFormat === "maven");
+    expect(Object.fromEntries(sources.map(({ key, registryUrl }) => [key, registryUrl]))).toEqual({
+      java: `${mirror}/io/modelcontextprotocol/sdk/mcp/maven-metadata.xml`,
+      kotlin: `${mirror}/io/modelcontextprotocol/kotlin-sdk-client-jvm/maven-metadata.xml`,
+    });
   });
 
   it("selects the newest stable Maven entry when release points to a milestone", () => {

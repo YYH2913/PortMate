@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EnvHttpProxyAgent, fetch as undiciFetch } from "undici";
+import { MAVEN_CENTRAL_MIRROR } from "./mcp-jvm-tools.mjs";
 
 const scriptRoot = dirname(fileURLToPath(import.meta.url));
 const defaultProjectRoot = resolve(scriptRoot, "../..");
@@ -48,14 +49,14 @@ export const MCP_SDK_SOURCES = Object.freeze([
     key: "java",
     label: "Java",
     matrixFile: "mcp-java-client-versions.json",
-    registryUrl: "https://repo.maven.apache.org/maven2/io/modelcontextprotocol/sdk/mcp/maven-metadata.xml",
+    registryUrl: `${MAVEN_CENTRAL_MIRROR}/io/modelcontextprotocol/sdk/mcp/maven-metadata.xml`,
     responseFormat: "maven",
   },
   {
     key: "kotlin",
     label: "Kotlin",
     matrixFile: "mcp-kotlin-client-versions.json",
-    registryUrl: "https://repo.maven.apache.org/maven2/io/modelcontextprotocol/kotlin-sdk-client-jvm/maven-metadata.xml",
+    registryUrl: `${MAVEN_CENTRAL_MIRROR}/io/modelcontextprotocol/kotlin-sdk-client-jvm/maven-metadata.xml`,
     responseFormat: "maven",
   },
   {
