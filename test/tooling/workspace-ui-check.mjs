@@ -5394,7 +5394,7 @@ Host staging
       "终端:(T)": { min: null, max: null, maxLength: "64" },
       "行:(R)": { min: "1", max: "512", maxLength: null },
       "列:(C)": { min: "1", max: "1024", maxLength: null },
-      "滚屏:(S)": { min: "0", max: "10000000", maxLength: null },
+      "滚屏:(S)": { min: "0", max: "100000", maxLength: null },
       "字体:(F)": { min: null, max: null, maxLength: "256" },
       "字号:(Z)": { min: "6", max: "72", maxLength: null },
       "背景不透明度:(O)": { min: "20", max: "100", maxLength: null },
