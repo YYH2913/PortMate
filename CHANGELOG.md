@@ -20,7 +20,7 @@ source builds and release artifacts against the complete release gates maintaine
 ### Security
 
 - Stop the managed HTTP sidecar when its PortMate parent exits, including abnormal exits. / PortMate 主进程异常退出时关闭托管的 HTTP 子进程。
-- Update `serde_json`, `p521`, and `cross-spawn` to patched releases. / 将 `serde_json`、`p521` 和 `cross-spawn` 更新到已修复的版本。
+- Update `serde_json`, `p521`, `cross-spawn` and Vite to patched releases. / 更新 `serde_json`、`p521`、`cross-spawn` 和 Vite，修复已知安全问题。
 
 ### Migration
 
