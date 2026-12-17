@@ -52,6 +52,7 @@ export async function checkInteractionLayerRegressions(page) {
       modal.style.visibility = "hidden";
       blocked("visibility hidden", false);
       modal.style.visibility = "";
+      blocked("visibility restored in same task", true);
       const other = layer("mcp-approval-backdrop", 10000);
       wrapper.prepend(other);
       blocked("equal-z insertion before existing candidate", true);
@@ -63,6 +64,7 @@ export async function checkInteractionLayerRegressions(page) {
       cases.push({ label: "reorder updates active modal", expected: true, actual: other.contains(document.activeElement) });
       modal.style.zIndex = "10001";
       blocked("same-task z-index change", true);
+      cases.push({ label: "restacked modal has no transitional z-index", expected: "10001", actual: getComputedStyle(modal).zIndex });
       await frame();
       cases.push({ label: "higher-z wins", expected: true, actual: modal.contains(document.activeElement) });
       const popup = layer("menu-popover", 20000);

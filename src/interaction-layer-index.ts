@@ -28,19 +28,12 @@ export class InteractionLayerIndex {
   private update(records: MutationRecord[]): void {
     if (!records.length) return;
     const hadLayers = this.candidates.size > 0;
-    let layerAttributesChanged = false;
     for (const record of records) {
       if (record.type === "attributes") {
         const target = record.target as HTMLElement;
         if (record.attributeName === "class") {
-          const wasLayer = this.candidates.has(target);
           if (target.matches(this.selector) && this.root.contains(target)) this.candidates.add(target);
           else this.candidates.delete(target);
-          layerAttributesChanged ||= wasLayer || this.candidates.has(target);
-        } else if (this.candidates.has(target)) {
-          // Visibility and stacking changes do not affect membership, but they
-          // can change the active layer and must resync focus/inert state.
-          layerAttributesChanged = true;
         }
         continue;
       }
@@ -59,8 +52,6 @@ export class InteractionLayerIndex {
     }
     // With a modal open, structural changes can add non-inert siblings or
     // focusable controls. Preserve isolation/focus resynchronization then.
-    if (hadLayers || this.candidates.size || layerAttributesChanged) {
-      for (const listener of this.listeners) listener();
-    }
+    if (hadLayers || this.candidates.size) for (const listener of this.listeners) listener();
   }
 }

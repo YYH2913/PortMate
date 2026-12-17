@@ -13891,7 +13891,8 @@ fieldset label {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* A nonzero duration also transitions visibility and z-index on otherwise static dialogs. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }
