@@ -149,6 +149,55 @@ fn remote_modem_command_uses_raw_tty_and_non_echoing_markers() {
 
 #[cfg(unix)]
 #[test]
+fn remote_modem_upload_finalizes_relative_paths_in_the_original_shell_directory() {
+    for protocol in [
+        TransferProtocol::Xmodem,
+        TransferProtocol::Ymodem,
+        TransferProtocol::Zmodem,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("other/nested/sub")).unwrap();
+        let target = "nested/sub/received.bin";
+        let part = remote_resume_part_path(target);
+        let start = modem_remote_command(protocol.clone(), true, &part, "upload");
+        let finalize = if protocol == TransferProtocol::Xmodem {
+            xmodem_remote_finalize_command(&part, target, 3, "finish")
+        } else {
+            remote_modem_finalize_command(&part, target, "finish")
+        };
+        let script = format!(
+            r#"original=$PWD
+               stty() {{ :; }}
+               rx() {{ printf 'abcPAD' > "$1"; }}
+               rb() {{ printf 'abc' > received.bin.portmate-part; }}
+               rz() {{ rb; }}
+               {}
+               {}
+               test "$PWD" = "$original""#,
+            start.trim_end_matches('\r'),
+            finalize.trim_end_matches('\r'),
+        );
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .current_dir(root.path())
+            .env("CDPATH", "other")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("_finish_DONE__"),
+            "{protocol:?}: {stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(fs::read(root.path().join(target)).unwrap(), b"abc");
+        assert!(!root.path().join(&part).exists());
+        assert!(!root.path().join("other").join(&part).exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn xmodem_remote_finalize_command_handles_dash_prefixed_path() {
     let root = tempfile::tempdir().unwrap();
     let target = root.path().join("-received.bin");

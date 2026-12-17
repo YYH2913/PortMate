@@ -299,18 +299,11 @@ pub(super) fn modem_remote_command(
         (TransferProtocol::Xmodem, true) => {
             let (parent, file_name) = remote_parent_and_file_name(remote_path);
             let file_name = modem_shell_path(&file_name);
-            let receiver = modem_raw_tty_shell_command(
+            modem_upload_command(
+                &parent,
                 &format!("rm -f {file_name} && rx {file_name}"),
                 readiness_token,
-            );
-            if parent.is_empty() {
-                format!("{receiver}\r")
-            } else {
-                let parent = modem_shell_path(&parent);
-                format!(
-                    "mkdir -p {parent} && cd {parent} && {receiver}\r"
-                )
-            }
+            )
         }
         (TransferProtocol::Xmodem, false) => format!(
             "{}\r",
@@ -321,19 +314,7 @@ pub(super) fn modem_remote_command(
         ),
         (TransferProtocol::Ymodem, true) => {
             let (parent, _) = remote_parent_and_file_name(remote_path);
-            if parent.is_empty() {
-                format!(
-                    "{}\r",
-                    modem_raw_tty_shell_command("rb -y", readiness_token)
-                )
-            } else {
-                format!(
-                    "mkdir -p {} && cd {} && {}\r",
-                    shell_quote(&parent),
-                    shell_quote(&parent),
-                    modem_raw_tty_shell_command("rb -y", readiness_token)
-                )
-            }
+            modem_upload_command(&parent, "rb -y", readiness_token)
         }
         (TransferProtocol::Ymodem, false) => format!(
             "{}\r",
@@ -344,19 +325,7 @@ pub(super) fn modem_remote_command(
         ),
         (TransferProtocol::Zmodem, true) => {
             let (parent, _) = remote_parent_and_file_name(remote_path);
-            if parent.is_empty() {
-                format!(
-                    "{}\r",
-                    modem_raw_tty_shell_command("rz -y", readiness_token)
-                )
-            } else {
-                format!(
-                    "mkdir -p {} && cd {} && {}\r",
-                    shell_quote(&parent),
-                    shell_quote(&parent),
-                    modem_raw_tty_shell_command("rz -y", readiness_token)
-                )
-            }
+            modem_upload_command(&parent, "rz -y", readiness_token)
         }
         (TransferProtocol::Zmodem, false) => format!(
             "{}\r",
@@ -367,6 +336,16 @@ pub(super) fn modem_remote_command(
         ),
         _ => String::new(),
     }
+}
+
+fn modem_upload_command(parent: &str, command: &str, readiness_token: &str) -> String {
+    let receiver = modem_raw_tty_shell_command(command, readiness_token);
+    if parent.is_empty() {
+        return format!("{receiver}\r");
+    }
+    // Finalization resolves the full path in the same interactive shell, from its original cwd.
+    let parent = modem_shell_path(parent);
+    format!("(CDPATH=; mkdir -p {parent} && cd {parent} && {receiver})\r")
 }
 
 fn modem_shell_path(path: &str) -> String {
