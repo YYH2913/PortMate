@@ -21,6 +21,20 @@ describe("completed transfer visibility", () => {
     );
   });
 
+  it("shortens a provisional deadline when a past completion timestamp arrives", () => {
+    const provisional = completedTransferDismissDeadline(null, observedAt);
+    const finishedAt = "2026-07-31T01:59:00.000Z";
+    expect(completedTransferDismissDeadline(finishedAt, observedAt + 100, provisional)).toBe(
+      Date.parse(finishedAt) + COMPLETED_TRANSFER_AUTO_DISMISS_MS,
+    );
+  });
+
+  it("does not restart the dismissal window on repeated or later snapshots", () => {
+    const deadline = completedTransferDismissDeadline(null, observedAt);
+    expect(completedTransferDismissDeadline(null, observedAt + 500, deadline)).toBe(deadline);
+    expect(completedTransferDismissDeadline("2026-07-31T02:00:01Z", observedAt + 1_000, deadline)).toBe(deadline);
+  });
+
   it("does not extend the window for a future-skewed timestamp", () => {
     expect(completedTransferDismissDeadline("2026-08-01T02:00:00.000Z", observedAt)).toBe(
       observedAt + COMPLETED_TRANSFER_AUTO_DISMISS_MS,

@@ -20,8 +20,10 @@ export function addDismissedTransferId(
 export function completedTransferDismissDeadline(
   finishedAt: string | null | undefined,
   observedAt = Date.now(),
+  previousDeadline = Number.POSITIVE_INFINITY,
 ) {
   const parsed = finishedAt ? Date.parse(finishedAt) : Number.NaN;
   const completedAt = Number.isFinite(parsed) ? Math.min(parsed, observedAt) : observedAt;
-  return completedAt + COMPLETED_TRANSFER_AUTO_DISMISS_MS;
+  // A late completion timestamp may shorten, but never restart, the dismissal window.
+  return Math.min(previousDeadline, completedAt + COMPLETED_TRANSFER_AUTO_DISMISS_MS);
 }

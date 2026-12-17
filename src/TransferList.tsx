@@ -32,9 +32,9 @@ export default function TransferList({
     for (const task of transfers) {
       if (task.status !== "completed" || dismissedTransferIds.has(task.id)) continue;
       completedIds.add(task.id);
-      if (!dismissDeadlines.current.has(task.id)) {
-        dismissDeadlines.current.set(task.id, completedTransferDismissDeadline(task.finishedAt, now));
-      }
+      const previous = dismissDeadlines.current.get(task.id);
+      const deadline = completedTransferDismissDeadline(task.finishedAt, now, previous);
+      if (deadline !== previous) dismissDeadlines.current.set(task.id, deadline);
     }
     for (const id of dismissDeadlines.current.keys()) {
       if (dismissedTransferIds.has(id) || !completedIds.has(id)) {
