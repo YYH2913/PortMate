@@ -6,7 +6,7 @@ source builds and release artifacts against the complete release gates maintaine
 
 ## [Unreleased]
 
-## [0.1.19] - 2026-12-14
+## [0.1.19] - 2026-12-16
 
 ### Added
 
@@ -24,15 +24,16 @@ source builds and release artifacts against the complete release gates maintaine
 
 ### Migration
 
-- Upgrade the SQLite Store to schema 5 with indexed revision tracking; existing Store data is retained. / SQLite Store 升级到 schema 5 并增加索引化版本标记，保留现有数据。
+- Migrate the SQLite Store to schema 5, retaining existing data. / SQLite Store 升级到 schema 5，保留现有数据。
+- Terminal scrollback defaults to 20,000 lines. Higher settings are capped at 100,000. / 终端滚屏默认 2 万行，超过 10 万行的设置将按 10 万行处理。
 
 ### Fixed
 
-- Keep MCP Bridge status in sync and stop its HTTP sidecar promptly when PortMate exits. / 同步 MCP Bridge 运行状态，并在 PortMate 退出时及时关闭 HTTP 子进程。
-- Keep modal focus aligned when dialog stacking changes. / 对话框层级变化时同步更新焦点。
+- Keep the MCP Bridge switch in sync between the main window and the Bridge page. / 修复主窗口与 MCP Bridge 页面开关状态不同步。
+- Keep focus on the topmost dialog with reduced motion enabled. / 修复开启“减少动态效果”后对话框焦点错位。
 - Resolve relative SFTP downloads from the SFTP working directory and report blocked remote path components. / 下载时按 SFTP 工作目录解析相对路径，并指出导致扫描失败的远端路径分量。
 - Improve transfer integrity and retry handling for SFTP, SCP, TFTP, XModem and YModem. / 改进 SFTP、SCP、TFTP、XModem 与 YModem 的完整性检查和重试处理。
-- Fix XModem uploads to nested remote paths on Unix systems. / 修复向 Unix 系统的嵌套目录上传时 XModem 传输失败。
+- Fix nested XModem uploads and preserve the remote shell directory after X/Y/ZModem uploads. / 修复 XModem 嵌套目录上传失败及 X/Y/ZModem 上传改变远端工作目录的问题。
 
 ## [0.1.18] - 2026-11-29
 

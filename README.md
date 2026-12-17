@@ -208,9 +208,10 @@ The final decision checks the context actually used by xterm, separately from it
 2D link layer, without extra probe-context allocations or probe-only hardware
 rejections. Context loss releases the addon and restores DOM output/input;
 renderer transitions retain the same terminal buffer rather than recreating it.
-Output correlation is batch-scheduled; timestamps, TUI color/style changes and the
-configured scrollback remain intact. No output or history is intentionally dropped
-as a performance shortcut. `npm run test:ui-performance` also checks the production
+Output processing is batched without skipping timestamps or TUI style changes.
+Terminal scrollback defaults to 20,000 lines per session. Settings above 100,000
+lines are capped at 100,000, including when loading older profiles.
+`npm run test:ui-performance` also checks the production
 bundle with two continuously updating TUI panes and simultaneous keyboard input.
 The WebGL lifecycle fixture uses a simulated driver identity with the real addon;
 it is not a hardware-GPU benchmark. Native GPU/driver performance requires testing

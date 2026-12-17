@@ -5,8 +5,8 @@ or reviewer record. Do not use a successful source build as evidence that an ins
 
 The current source version is `0.1.19`. See [CHANGELOG.md](./CHANGELOG.md) for
 bilingual changes. The updater-enabled `0.1.18` packages are the upgrade baseline.
-The `0.1.17` source at `39d1e1dc` passed all six
-[Native CI jobs](https://github.com/YYH2913/PortMate/actions/runs/45737341668).
+The `0.1.18` source at `40be734d` passed all six
+[Native CI jobs](https://github.com/YYH2913/PortMate/actions/runs/46363819378).
 Verify builds, packages and signatures again from the `0.1.19` source commit.
 Keep the existing updater key and retain older releases and assets. Release records
 stay local in the ignored `tmp/` directory.
